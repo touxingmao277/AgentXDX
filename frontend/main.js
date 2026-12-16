@@ -56,6 +56,8 @@ async function loadSessions() {
       return;
     }
     sessions.forEach((session) => {
+      const card = document.createElement('div');
+      card.className = 'session-card';
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'session-item';
@@ -66,7 +68,34 @@ async function loadSessions() {
       date.textContent = new Date(session.created_at).toLocaleString('zh-CN');
       button.append(title, date);
       button.addEventListener('click', () => openSession(session));
-      sessionList.appendChild(button);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'session-delete';
+      remove.textContent = '删除';
+      remove.setAttribute('aria-label', `删除会话：${session.title}`);
+      remove.addEventListener('click', async () => {
+        if (!window.confirm(`确定删除“${session.title}”吗？\n相关对话、研究任务、报告和记忆也会被删除，且无法恢复。`)) return;
+        remove.disabled = true;
+        try {
+          const response = await fetch(`${API}/api/sessions/${session.id}`, {method: 'DELETE'});
+          if (!response.ok) {
+            const result = await response.json().catch(() => ({}));
+            throw new Error(result.detail || `删除失败（HTTP ${response.status}）`);
+          }
+          if (activeSessionId === session.id) {
+            resetWorkspace();
+            activeSessionId = null;
+            document.querySelector('#session-current').textContent = '新会话 · 输入想法后开始';
+          }
+          await loadSessions();
+          document.querySelector('#session-feedback').textContent = '会话已删除。';
+        } catch (cause) {
+          document.querySelector('#session-feedback').textContent = cause.message || '删除失败，请重试。';
+          remove.disabled = false;
+        }
+      });
+      card.append(button, remove);
+      sessionList.appendChild(card);
     });
   } catch (cause) { sessionList.textContent = cause.message; }
 }

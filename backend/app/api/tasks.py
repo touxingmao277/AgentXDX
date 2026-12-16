@@ -50,7 +50,9 @@ async def create_task(
     request: CreateTaskRequest,
     db: AsyncSession = Depends(get_session),
 ) -> Task:
-    session = await db.get(ResearchSession, session_id)
+    session = await db.scalar(
+        select(ResearchSession).where(ResearchSession.id == session_id).with_for_update()
+    )
     if session is None:
         raise HTTPException(status_code=404, detail="找不到这个研究会话")
 

@@ -59,6 +59,12 @@ class FakeResult:
     def scalar_one_or_none(self):
         return self.value
 
+    def scalars(self):
+        return self
+
+    def all(self):
+        return []
+
 
 class FakeSessionStore:
     def __init__(self):

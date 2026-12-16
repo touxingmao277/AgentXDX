@@ -46,6 +46,7 @@ class FakeModel:
                     approved=False,
                     concerns=["再确认团队规模"],
                     revision_request="搜索团队规模数据",
+                    revision_target="research",
                 ),
                 Critique(approved=True, concerns=["规模数据仍不充分"]),
             ],
@@ -83,3 +84,51 @@ async def test_graph_completes_with_sources_and_bounded_critic_retry():
     assert "样例页面" in result["markdown"]
     assert "MVP 建议" in result["markdown"]
     assert stages.count("research") >= 2
+
+
+async def test_unresolved_assumption_does_not_trigger_research():
+    model = FakeModel()
+    model.values[Critique] = [
+        Critique(approved=False, concerns=["需访谈验证用户需求"], revision_target="none")
+    ]
+    searches = []
+
+    async def search(query):
+        searches.append(query)
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+
+    async def progress(stage, message):
+        pass
+
+    graph = build_research_graph(model, search, progress)
+    result = await graph.ainvoke(
+        {"task_id": "assumption", "idea": "小团队任务管理", "retry_count": 0},
+        config={"configurable": {"thread_id": "assumption"}},
+    )
+    assert len(searches) == 1
+    assert "需访谈验证用户需求" in result["markdown"]
+
+
+async def test_product_revision_does_not_repeat_search_or_analysis():
+    model = FakeModel()
+    model.values[Critique][0] = Critique(
+        approved=False, revision_target="product", revision_request="缩小 MVP 范围"
+    )
+    searches = []
+    stages = []
+
+    async def search(query):
+        searches.append(query)
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+
+    async def progress(stage, message):
+        stages.append((stage, message))
+
+    graph = build_research_graph(model, search, progress)
+    await graph.ainvoke(
+        {"task_id": "product", "idea": "小团队任务管理", "retry_count": 0},
+        config={"configurable": {"thread_id": "product"}},
+    )
+    assert len(searches) == 1
+    assert sum(message == "正在比较竞品差异" for _, message in stages) == 1
+    assert sum(message == "正在形成第一版产品建议" for _, message in stages) == 2

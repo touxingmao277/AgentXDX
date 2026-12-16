@@ -131,19 +131,19 @@ function setAgentStage(stage, state) {
   document.querySelector('#progress-status').textContent = state === 'failed' ? '研究失败' : (state === 'completed' ? '已完成' : (stages[stage] ? `${stages[stage]}中` : '进行中'));
 }
 
-function renderReport(report, messages = []) {
+function renderReport(report, messages = [], chatOnly = false) {
   lastReportMarkdown = report.markdown || '';
   const content = report.content || {};
   const card = document.querySelector('#report');
-  card.querySelector('.status-pill').textContent = '研究完成';
+  card.querySelector('.status-pill').textContent = chatOnly ? '对话中' : '研究完成';
   const empty = card.querySelector('.empty-report');
   empty.replaceChildren();
   const heading = document.createElement('h4');
-  heading.textContent = content.idea ? `调研结果：${content.idea}` : '竞品调研报告';
+  heading.textContent = chatOnly ? '对话' : (content.idea ? `调研结果：${content.idea}` : '竞品调研报告');
   empty.appendChild(heading);
   const intro = document.createElement('p');
   intro.textContent = `竞品 ${content.competitors?.length || 0} 款 · 来源 ${content.sources?.length || 0} 条`;
-  empty.appendChild(intro);
+  if (!chatOnly) empty.appendChild(intro);
   const article = document.createElement('article');
   article.className = 'report-markdown';
   // 搜索资料和模型输出不可信，渲染 Markdown 后必须过滤 HTML 和危险链接。
@@ -154,7 +154,7 @@ function renderReport(report, messages = []) {
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
   });
-  empty.appendChild(article);
+  if (!chatOnly) empty.appendChild(article);
   const actions = document.createElement('div');
   actions.className = 'report-actions';
   for (const [label, format] of [['复制报告', 'copy'], ['下载 MD', 'md'], ['下载 PDF', 'pdf'], ['下载 Word', 'docx']]) {
@@ -164,7 +164,7 @@ function renderReport(report, messages = []) {
     button.addEventListener('click', () => format === 'copy' ? copyReport() : downloadReport(format));
     actions.appendChild(button);
   }
-  empty.appendChild(actions);
+  if (!chatOnly) empty.appendChild(actions);
   const followUp = document.createElement('form');
   followUp.className = 'follow-up';
   const conversation = document.createElement('div');
@@ -200,15 +200,24 @@ function renderReport(report, messages = []) {
   followUp.append(conversation, label, input, button, answer);
   followUp.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (button.disabled) return;
     if (!input.value.trim()) { answer.textContent = '请先填写问题。'; return; }
     const sessionId = activeSessionId;
     const question = input.value.trim();
     button.disabled = true; answer.textContent = '正在思考…';
     answer.classList.add('is-thinking');
     try {
+      const intent = await classifyMessage(sessionId, question);
+      if (activeSessionId !== sessionId) return;
+      if (intent === 'research') {
+        await startResearch(sessionId, question, '', viewVersion);
+        input.value = '';
+        answer.textContent = '已开始新的研究，可在协作进度中查看。';
+        return;
+      }
       const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: question }),
+        body: JSON.stringify({ content: question, clarify_intent: intent === 'clarify' }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || `请求失败：HTTP ${response.status}`);
@@ -279,12 +288,50 @@ async function openSession(session) {
       document.querySelector('#progress-intro').textContent = '已恢复最近一份研究报告。';
       setAgentStage('completed', 'completed');
     }
+    if (!items.length) {
+      const messagesResponse = await fetch(`${API}/api/sessions/${session.id}/messages`);
+      if (!messagesResponse.ok) throw new Error('无法读取历史对话');
+      const messages = await messagesResponse.json();
+      if (version !== viewVersion) return;
+      renderReport({markdown: '', content: {}}, messages, true);
+      showNotice('已恢复历史对话。');
+    }
     if (!completed && items[0]?.status === 'failed') {
       document.querySelector('#report .status-pill').textContent = '研究失败';
       setAgentStage('failed', 'failed');
       showNotice('上次研究未完成，请重新提交想法。');
     }
   } catch (cause) { showNotice(`恢复会话失败：${cause.message}`); }
+}
+
+async function classifyMessage(sessionId, content) {
+  const response = await fetch(`${API}/api/sessions/${sessionId}/intent`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({content}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.detail || '无法判断消息意图');
+  return result.intent;
+}
+
+async function startResearch(sessionId, productIdea, targetMarket, version) {
+  const response = await fetch(`${API}/api/sessions/${sessionId}/tasks`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idea: productIdea, target_market: targetMarket }),
+  });
+  if (!response.ok) throw new Error((await response.json()).detail || `创建任务失败：HTTP ${response.status}`);
+  const task = await response.json();
+  if (version !== viewVersion) return;
+  window.activeTaskId = task.id;
+  lastSequence = 0;
+  taskFinished = false;
+  setThinking(true);
+  activityList.replaceChildren();
+  document.querySelector('#report .status-pill').textContent = '正在研究';
+  showNotice('任务已进入后台队列，正在连接实时进度。');
+  document.querySelector('#progress-status').textContent = '排队中';
+  connectEvents(task.id);
+  document.querySelector('.progress-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 function connectEvents(taskId) {
@@ -314,9 +361,18 @@ function connectEvents(taskId) {
       taskFinished = true;
       setThinking(false);
       setAgentStage('completed', 'completed');
-      const response = await fetch(`${API}/api/tasks/${taskId}/report`);
+      const sessionId = activeSessionId;
+      const [response, historyResponse] = await Promise.all([
+        fetch(`${API}/api/tasks/${taskId}/report`),
+        fetch(`${API}/api/sessions/${sessionId}/messages`),
+      ]);
       if (currentSocket !== socket || window.activeTaskId !== taskId) return;
-      if (response.ok) renderReport(await response.json());
+      if (response.ok) {
+        const report = await response.json();
+        const messages = historyResponse.ok ? await historyResponse.json() : [];
+        if (currentSocket !== socket || window.activeTaskId !== taskId) return;
+        renderReport(report, messages);
+      }
       showNotice('研究报告已生成。');
     }
   };
@@ -329,6 +385,7 @@ function connectEvents(taskId) {
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (form.querySelector('button[type="submit"]').disabled) return;
   const productIdea = idea.value.trim();
   if (!productIdea) { error.textContent = '请先填写你的产品想法。'; idea.focus(); return; }
   const button = form.querySelector('button[type="submit"]');
@@ -348,27 +405,40 @@ form.addEventListener('submit', async (event) => {
       document.querySelector('#session-current').textContent = `当前会话 · ${productIdea.slice(0, 60)}`;
       loadSessions();
     }
-    const response = await fetch(`${API}/api/sessions/${activeSessionId}/tasks`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idea: productIdea, target_market: market.value.trim() }),
-    });
-    if (!response.ok) throw new Error((await response.json()).detail || `创建任务失败：HTTP ${response.status}`);
-    const task = await response.json();
-    if (version !== viewVersion) { loadSessions(); return; }
-    window.activeTaskId = task.id;
-    lastSequence = 0;
-    taskFinished = false;
-    setThinking(true);
-    activityList.replaceChildren();
-    document.querySelector('#report .status-pill').textContent = '正在研究';
-    document.querySelector('#progress-intro').textContent = '任务已进入后台队列，正在连接实时进度。';
-    document.querySelector('#progress-status').textContent = '排队中';
-    connectEvents(task.id);
-    document.querySelector('.progress-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const sessionId = activeSessionId;
+    button.textContent = '正在判断消息意图…';
+    const intent = await classifyMessage(sessionId, productIdea);
+    if (version !== viewVersion) return;
+    if (intent === 'research') {
+      await startResearch(sessionId, productIdea, market.value.trim(), version);
+    } else {
+      button.textContent = '正在回复…';
+      const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({content: productIdea, clarify_intent: intent === 'clarify'}),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || '回复失败');
+      if (version !== viewVersion) return;
+      const history = await fetch(`${API}/api/sessions/${sessionId}/messages`);
+      if (!history.ok) throw new Error('无法读取对话记录');
+      const messages = await history.json();
+      if (version !== viewVersion) return;
+      if (window.activeTaskId && lastReportMarkdown) {
+        const reportResponse = await fetch(`${API}/api/tasks/${window.activeTaskId}/report`);
+        if (!reportResponse.ok) throw new Error('无法读取研究报告');
+        const report = await reportResponse.json();
+        if (version !== viewVersion) return;
+        renderReport(report, messages);
+      } else {
+        renderReport({markdown: '', content: {}}, messages, true);
+      }
+      showNotice('消息已回复。');
+    }
   } catch (cause) {
     error.textContent = cause.message;
     document.querySelector('#progress-intro').textContent = '无法连接后端服务，请确认 API 和 worker 已启动。';
-  } finally { button.disabled = false; button.innerHTML = '开始竞品研究 <span aria-hidden="true">↗</span>'; }
+  } finally { button.disabled = false; button.innerHTML = '发送 <span aria-hidden="true">↗</span>'; }
 });
 
 document.querySelectorAll('.export-list span').forEach((item) => item.remove());

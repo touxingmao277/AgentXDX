@@ -128,6 +128,7 @@ def build_research_graph(
             f"想法：{state['idea']}\n"
             f"竞品：{state.get('findings', {})}\n"
             f"来源：{state.get('sources', [])}"
+            f"\n审核意见：{state.get('revision_request', '')}"
         )
         await progress("analysis", "竞品对比已整理，正在交给产品 Agent")
         return {"analysis": _json(result)}
@@ -140,6 +141,7 @@ def build_research_graph(
             "不确定的业务前提放入 assumptions。\n"
             f"想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
             f"竞品分析：{state.get('analysis', {})}"
+            f"\n审核意见：{state.get('revision_request', '')}"
         )
         await progress("product", "产品建议已生成，正在交给质疑 Agent")
         return {"proposal": _json(result)}
@@ -149,9 +151,11 @@ def build_research_graph(
         structured = model.with_structured_output(Critique)
         result = await structured.ainvoke(
             "你是严格的证据审查者。核对所有竞品事实是否有来源编号，列出未经支持的断言、"
-            "冲突和资料缺口。若有关键问题且可通过重新搜索解决，"
-            "approved=false 并给出简短 revision_request；"
-            "其他情况通过但仍列出限制。\n"
+            "冲突和资料缺口。只有发现会影响核心结论、且能具体修复的问题才建议返工；"
+            "尚需访谈验证的假设或无法解决的资料缺口直接列出，不应触发返工。"
+            "revision_target 只能是 none、research、analysis、product；"
+            "research 表示必须针对关键事实补充搜索；analysis 或 product 表示基于已有资料定向修改。"
+            "需要返工时提供具体 revision_request，否则设为 none。\n"
             f"来源：{state.get('sources', [])}\n竞品：{state.get('findings', {})}\n"
             f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}"
         )
@@ -161,15 +165,27 @@ def build_research_graph(
     def route_after_critique(state: ResearchState) -> str:
         critique_data = state.get("critique", {})
         retry_count = state.get("retry_count", 0)
-        if not critique_data.get("approved", False) and retry_count < retry_limit:
-            return "retry"
+        target = critique_data.get("revision_target", "none")
+        if (
+            not critique_data.get("approved", False)
+            and target in {"research", "analysis", "product"}
+            and critique_data.get("revision_request", "").strip()
+            and retry_count < retry_limit
+        ):
+            return target
         return "report"
 
     async def revise(state: ResearchState) -> dict[str, Any]:
+        target = state.get("critique", {}).get("revision_target", "none")
+        request = state.get("critique", {}).get("revision_request", "")
+        await progress(target, f"审核发现需要修正：{request[:160]}")
         return {
             "retry_count": state.get("retry_count", 0) + 1,
             "revision_request": state.get("critique", {}).get("revision_request", "补充缺失来源"),
         }
+
+    def route_revision(state: ResearchState) -> str:
+        return state.get("critique", {}).get("revision_target", "report")
 
     async def report(state: ResearchState) -> dict[str, Any]:
         await progress("report", "正在整理带来源的研究报告")
@@ -202,8 +218,14 @@ def build_research_graph(
     graph.add_edge("analysis", "product")
     graph.add_edge("product", "critique")
     graph.add_conditional_edges(
-        "critique", route_after_critique, {"retry": "revise", "report": "report"}
+        "critique",
+        route_after_critique,
+        {"research": "revise", "analysis": "revise", "product": "revise", "report": "report"},
     )
-    graph.add_edge("revise", "research")
+    graph.add_conditional_edges(
+        "revise",
+        route_revision,
+        {"research": "research", "analysis": "analysis", "product": "product"},
+    )
     graph.add_edge("report", END)
     return graph.compile(checkpointer=checkpointer or InMemorySaver())

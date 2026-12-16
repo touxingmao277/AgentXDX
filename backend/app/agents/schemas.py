@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -35,6 +37,12 @@ class Critique(BaseModel):
     concerns: list[str] = Field(default_factory=list)
     unsupported_claims: list[str] = Field(default_factory=list)
     revision_request: str = ""
+    revision_target: Literal["none", "research", "analysis", "product"] = "none"
+
+
+class MessageIntent(BaseModel):
+    intent: Literal["chat", "follow_up", "research", "clarify"]
+    reason: str = ""
 
 
 class ResearchReport(BaseModel):

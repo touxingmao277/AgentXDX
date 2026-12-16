@@ -44,7 +44,7 @@
 | 原生 HTML、CSS、JavaScript、Nginx | 提供 Apple 风格的响应式工作台，并将 `/api` 代理至后端 | 保持首版前端轻量，减少构建链路，页面可直接由 Nginx 提供 |
 | ReportLab、python-docx | 从 Markdown 报告生成 PDF 和 DOCX | 让同一份报告内容可供网页阅读和文件分发 |
 
-聊天模型、嵌入模型、Tavily 密钥和服务地址通过环境配置，避免将凭据写入代码。聊天模型服务需兼容 OpenAI API；嵌入服务单独配置，向量列当前采用 1536 维。
+聊天模型、嵌入模型、Tavily 密钥和服务地址通过环境配置，避免将凭据写入代码。聊天模型服务需兼容 OpenAI API；嵌入服务单独配置，向量列当前采用 1024 维。
 
 ## Agent 协作流程
 
@@ -135,7 +135,7 @@ OPENAI_MODEL=模型名称
 TAVILY_API_KEY=你的Tavily密钥
 ```
 
-如果模型服务使用默认 OpenAI 地址，可以不填写 `OPENAI_BASE_URL`。如果启用语义记忆，还需配置该服务支持的嵌入模型名称及其维度；数据库向量列目前固定为 1536 维。
+如果模型服务使用默认 OpenAI 地址，可以不填写 `OPENAI_BASE_URL`。如果启用语义记忆，还需配置嵌入模型名称，并设置 `EMBEDDING_DIMENSIONS=1024`；数据库向量列采用 1024 维。
 
 ### 2. 构建并启动
 
@@ -199,7 +199,7 @@ backend/
     application/     # 事件处理和报告导出用例
     domain/          # SQLAlchemy 业务实体
     infrastructure/  # PostgreSQL、Redis、缓存和沙箱适配
-    memory/          # 上下文预算与摘要上下文
+    memory/          # 上下文预算、摘要及语义记忆服务
     orchestration/   # LangGraph 状态、审核路由与协作流程
     workers/         # ARQ 后台研究任务
   mcp_server/        # Tavily MCP 搜索工具

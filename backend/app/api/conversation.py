@@ -12,6 +12,7 @@ from backend.app.domain.models import Memory, Message, Summary
 from backend.app.domain.models import Session as ResearchSession
 from backend.app.infrastructure.database import get_session
 from backend.app.memory.context import WindowMessage, build_context, select_recent_messages
+from backend.app.memory.semantic import SemanticMemory
 
 router = APIRouter(prefix="/api/sessions", tags=["conversation"])
 
@@ -31,21 +32,6 @@ def _chat_model(timeout: int) -> ChatOpenAI:
         model=settings.openai_model,
         temperature=0,
         timeout=timeout,
-    )
-
-
-def _embedding_model():
-    """向量列固定为 1536 维；未配置时由调用方降级到会话历史。"""
-    settings = get_settings()
-    if not settings.embedding_model or settings.embedding_dimensions != 1536:
-        return None
-    from langchain_openai import OpenAIEmbeddings
-
-    return OpenAIEmbeddings(
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url or None,
-        model=settings.embedding_model,
-        dimensions=settings.embedding_dimensions,
     )
 
 
@@ -80,54 +66,6 @@ async def classify_message(
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="无法判断消息意图，请稍后重试") from exc
-
-
-async def _semantic_matches(
-    db: AsyncSession, session_id: UUID, question: str
-) -> tuple[list[str], str]:
-    settings = get_settings()
-    if not settings.embedding_model or not settings.embedding_dimensions:
-        return [], "未配置嵌入模型；当前使用会话历史与摘要"
-    if settings.embedding_dimensions != 1536:
-        return [], "当前向量列为 1536 维；变更维度需先迁移数据库，已降级为历史与摘要"
-    try:
-        embeddings = _embedding_model()
-        vector = await embeddings.aembed_query(question)
-        if len(vector) != settings.embedding_dimensions:
-            raise ValueError("嵌入向量维度不匹配")
-        distance = Memory.embedding.cosine_distance(vector)
-        result = await db.execute(
-            select(Memory.content, distance.label("distance"))
-            .where(Memory.session_id == session_id, Memory.embedding.is_not(None), distance <= 0.4)
-            .order_by(distance)
-            .limit(4)
-        )
-        return [item.content for item in result.all()], "语义检索已启用"
-    except Exception:
-        return [], "语义检索不可用；当前使用会话历史与摘要"
-
-
-async def _save_user_memory(db: AsyncSession, session_id: UUID, content: str) -> None:
-    """只把用户明确输入保存为记忆，避免把模型推测提升为事实。"""
-    settings = get_settings()
-    if not settings.embedding_model or settings.embedding_dimensions != 1536:
-        return
-    try:
-        model = _embedding_model()
-        embedding = await model.aembed_query(content)
-        if len(embedding) != settings.embedding_dimensions:
-            return
-        db.add(
-            Memory(
-                session_id=session_id,
-                content=content,
-                kind="user_input",
-                source_refs=[],
-                embedding=embedding,
-            )
-        )
-    except Exception:
-        return
 
 
 @router.get("/{session_id}/messages")
@@ -185,8 +123,9 @@ async def follow_up(
                 session_id=session_id, content=summary, covered_message_range={"count": len(older)}
             )
         )
-    memories, memory_status = await _semantic_matches(db, session_id, question)
-    context = build_context(summary, recent, memories)
+    semantic_memory = SemanticMemory(get_settings())
+    matches = await semantic_memory.find(db, session_id, question)
+    context = build_context(summary, recent, matches.contents)
     answer = await model.ainvoke(
         "你是友好的产品研究助手。自然回应问候和普通交流；涉及已有研究时依据上下文回答。"
         "如果用户的问题含糊，可以询问他想直接讨论还是开展竞品调研。"
@@ -202,9 +141,9 @@ async def follow_up(
     answer_text = str(answer.content)
     db.add(Message(session_id=session_id, role="user", content=question))
     db.add(Message(session_id=session_id, role="assistant", content=answer_text))
-    await _save_user_memory(db, session_id, question)
+    await semantic_memory.remember(db, session_id, question)
     await db.commit()
     return {
         "answer": answer_text,
-        "memory_status": memory_status,
+        "memory_status": matches.status,
     }

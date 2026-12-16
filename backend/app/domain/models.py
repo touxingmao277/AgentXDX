@@ -7,6 +7,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+EMBEDDING_DIMENSIONS = 1024
+
 
 class Base(DeclarativeBase):
     pass
@@ -120,7 +122,9 @@ class Memory(Base):
     content: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(String(40))
     source_refs: Mapped[list] = mapped_column(JSONB, default=list)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     session: Mapped[Session] = relationship(back_populates="memories")
 

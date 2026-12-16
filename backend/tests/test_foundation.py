@@ -146,17 +146,51 @@ def test_session_list_returns_titles_and_creation_times() -> None:
         app.dependency_overrides.clear()
 
 
-def test_task_event_replay_over_websocket():
+def test_task_event_replay_over_websocket(monkeypatch):
+    import asyncio
+
+    import asyncpg
+
+    from backend.app.api import tasks
+    from backend.app.config import get_settings
+
+    class FakeQueue:
+        async def enqueue_job(self, *args, **kwargs):
+            return None
+
+        async def aclose(self):
+            pass
+
+    async def fake_create_pool(*args, **kwargs):
+        return FakeQueue()
+
+    async def finish_task(task_id):
+        # 本测试只验证事件回放，不应让真实 worker 消费任务或调用模型。
+        url = get_settings().database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        connection = await asyncpg.connect(url)
+        try:
+            await connection.execute(
+                "UPDATE tasks SET status = 'failed' WHERE id = $1", UUID(task_id)
+            )
+        finally:
+            await connection.close()
+
+    monkeypatch.setattr(tasks, "create_pool", fake_create_pool)
     with TestClient(app) as client:
         session = client.post("/api/sessions", json={"title": "WebSocket 事件验收"}).json()
-        task_response = client.post(
-            f"/api/sessions/{session['id']}/tasks",
-            json={"idea": "小团队任务看板"},
-        )
-        assert task_response.status_code == 202
-        task_id = task_response.json()["id"]
-        with client.websocket_connect(f"/api/tasks/{task_id}/events/ws") as websocket:
-            event = websocket.receive_json()
-        assert event["sequence"] == 1
-        assert event["type"] == "task_created"
-        client.delete(f"/api/sessions/{session['id']}")
+        task_id = None
+        try:
+            task_response = client.post(
+                f"/api/sessions/{session['id']}/tasks",
+                json={"idea": "小团队任务看板"},
+            )
+            assert task_response.status_code == 202
+            task_id = task_response.json()["id"]
+            with client.websocket_connect(f"/api/tasks/{task_id}/events/ws") as websocket:
+                event = websocket.receive_json()
+            assert event["sequence"] == 1
+            assert event["type"] == "task_created"
+        finally:
+            if task_id:
+                asyncio.run(finish_task(task_id))
+            assert client.delete(f"/api/sessions/{session['id']}").status_code == 204

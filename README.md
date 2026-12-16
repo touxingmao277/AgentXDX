@@ -1,0 +1,208 @@
+# 竞品调研与产品方案助手
+
+一个面向个人本地使用的多智能体产品研究工作台。输入一个产品想法，系统通过 Tavily 搜索公开资料，由研究、分析、产品和质疑四个 Agent 协作，整理竞品差异、MVP 建议和来源依据。页面实时展示任务进度，报告可在线阅读、复制或导出为 Markdown、PDF、Word。
+
+这个项目同时用于学习和简历展示：它把多个 Agent 放进一条可追踪的异步工作流，并组合 MCP 工具接入、数据库持久化、WebSocket 事件、上下文管理和受限 Docker 执行示例。
+
+## 项目背景
+
+产品构想通常从一句话开始。要把它变成可讨论的方案，产品经理需要先找到同类产品、核对公开资料、比较用户和功能，再判断第一版应该解决什么问题。人工调研容易耗时，也容易把搜索摘要或未经验证的判断误当成事实。
+
+本项目尝试把这段研究过程拆成职责清晰的步骤：先收集可追溯的公开资料，再基于证据比较竞品，由产品角色提出 MVP 建议，最后由质疑角色寻找证据缺口。系统将来源、分析和待验证假设放在同一份报告里，便于用户复核和继续讨论。
+
+典型输入：
+
+> 我想做一个面向小团队的任务管理工具，帮助团队分配任务并追踪进度。目标市场是中国。
+
+系统的目标输出包括约三款竞品的概览与比较、目标用户和核心使用场景、第一版功能建议、待验证问题及来源链接。若公开资料不足，结果应说明证据缺口。
+
+## 功能概览
+
+- 通过网页创建研究会话和后台调研任务。
+- 使用 Tavily 搜索公开资料，并记录标题、链接、摘录和获取时间。
+- 由四个 Agent 按 LangGraph 流程协作，并根据审核结果进行有限返工。
+- 通过 WebSocket 推送任务阶段和状态；事件保存在数据库，可按序号补取。
+- 保存会话、消息、任务、来源、报告、摘要、语义记忆和 LangGraph 检查点。
+- 支持上下文窗口预算、历史摘要，以及配置嵌入模型后的 pgvector 语义检索。
+- 在网页查看与复制报告，并导出 Markdown、PDF 和 Word。
+- 提供一个受限 Docker 文本分析执行示例，演示对执行环境施加资源和权限边界。
+
+## 技术栈与设计思路
+
+| 技术 | 在项目中的用途 | 选择原因 |
+| --- | --- | --- |
+| Python、FastAPI | 提供异步 HTTP API、会话/任务/报告接口和 WebSocket | 与 LangChain 生态兼容，适合用清晰的 API 边界组织服务 |
+| LangChain | 连接兼容 OpenAI API 的聊天模型、结构化输出和嵌入模型 | 将模型调用封装为可配置的组件，便于替换服务商 |
+| LangGraph | 编排研究、分析、产品建议、质疑和返工节点 | 工作流有明确状态、分支和检查点，比单次串行提示更容易观察与恢复 |
+| MCP | 通过协议连接研究工具；Tavily 被封装为 `search_web` 工具 | 将 Agent 的决策与工具服务实现分离，工具可独立发现和测试 |
+| Tavily API | 搜索公开网页并返回来源摘录 | 为竞品研究提供外部资料入口，并保留链接供人工核对 |
+| ARQ、Redis | ARQ 执行独立后台任务；Redis 保存运行热状态并发布任务事件 | 长时间模型/搜索任务不占用 HTTP 请求；Redis Pub/Sub 推送实时进度 |
+| PostgreSQL、SQLAlchemy、Alembic | 持久化会话、消息、任务、事件、来源和报告，并管理迁移 | 以关系数据保存可查询的业务状态和历史 |
+| pgvector | 保存及检索会话语义记忆 | 为后续追问提供相关历史片段，同时保留会话作用域和来源引用 |
+| Docker、Docker Compose | 启动本地依赖与服务；沙箱示例使用受限容器执行固定文本统计 | 让开发环境可重复，并展示最小权限、无网络和资源上限等隔离实践 |
+| 原生 HTML、CSS、JavaScript、Nginx | 提供 Apple 风格的响应式工作台，并将 `/api` 代理至后端 | 保持首版前端轻量，减少构建链路，页面可直接由 Nginx 提供 |
+| ReportLab、python-docx | 从 Markdown 报告生成 PDF 和 DOCX | 让同一份报告内容可供网页阅读和文件分发 |
+
+聊天模型、嵌入模型、Tavily 密钥和服务地址通过环境配置，避免将凭据写入代码。聊天模型服务需兼容 OpenAI API；嵌入服务单独配置，向量列当前采用 1536 维。
+
+## Agent 协作流程
+
+```mermaid
+flowchart LR
+    U[产品想法] --> R[研究 Agent]
+    R --> T[MCP / Tavily 搜索]
+    T --> A[分析 Agent]
+    A --> P[产品 Agent]
+    P --> C[质疑 Agent]
+    C -->|需要补充且未达上限| R
+    C -->|通过或达到上限| D[结构化报告与来源]
+    D --> W[网页、复制与文件导出]
+```
+
+1. **研究 Agent** 根据产品想法和目标市场搜索候选竞品，整理可追溯来源。搜索摘要是线索，不能自动视为已经核实的完整事实。
+2. **分析 Agent** 比较竞品的目标用户、核心功能和差异；证据不充分时把缺口写入结果。
+3. **产品 Agent** 基于输入和对比提出目标用户、核心场景及 MVP 功能，并把未验证的业务前提列为假设。
+4. **质疑 Agent** 检查事实是否引用来源、识别冲突与无依据断言；必要时触发有限次数的补充搜索。
+5. **报告生成** 将竞品、分析、建议、假设、限制和来源合并为结构化内容及 Markdown。
+
+LangGraph 状态显式保存任务输入、来源、竞品、分析、方案、审核意见和返工次数。每个角色使用结构化输出模型，减少后续节点依赖自由文本猜测字段。
+
+## 系统架构
+
+```mermaid
+flowchart TD
+    Browser[浏览器工作台] -->|HTTP / WebSocket| API[FastAPI]
+    API --> DB[(PostgreSQL + pgvector)]
+    API --> Queue[ARQ 任务队列]
+    Queue --> Worker[独立 Worker]
+    Worker --> Graph[LangGraph 工作流]
+    Graph --> Model[OpenAI 兼容模型]
+    Graph --> MCP[MCP 客户端]
+    MCP --> Tavily[Tavily 搜索服务]
+    Worker --> DB
+    Worker --> Redis[(Redis 热状态与 Pub/Sub)]
+    API --> Redis
+    API --> Export[报告导出]
+```
+
+接口层接收请求并快速返回任务 ID；ARQ worker 执行耗时的研究流程。任务和事件先写入 PostgreSQL，再发布 Redis 实时事件。浏览器通过 WebSocket 收到阶段更新；重连时可按事件序号从数据库补取。PostgreSQL 是会话、报告和事件的持久数据来源，Redis 用于短期热状态与消息通知。
+
+## 数据与上下文
+
+- **会话与消息**：保存用户输入、Agent 报告和后续追问，支持页面恢复历史。
+- **任务与事件**：任务记录状态、当前阶段和错误；事件带单调递增序号，便于实时消费和断线补取。
+- **来源与报告**：来源按任务保存，结构化报告和 Markdown 共用同一结果，导出内容保持一致。
+- **上下文窗口**：按预算保留近期消息，为提示词和模型输出预留空间；当前使用近似 token 估算。
+- **历史摘要**：历史过长时生成摘要，保留用户目标、约束、来源编号和待验证问题；原始消息仍保存在数据库。
+- **语义记忆**：配置嵌入模型后，将会话内明确的用户信息写入 pgvector，并按会话作用域检索；重要事实仍需回查原始消息或来源。
+
+## Docker 沙箱边界
+
+沙箱示例在独立容器中统计输入文本的字符数和行数，不执行网页脚本、用户提供的程序或任意 Shell 命令。容器关闭网络、使用非 root 用户、只读根文件系统、移除 Linux capabilities，并设置 CPU、内存、进程和运行时间限制；不挂载宿主目录或 Docker socket，也不向容器传递模型和 Tavily 密钥。
+
+Tavily 搜索本身是外部 API 调用，不能据此称为“已在沙箱中运行”。容器隔离可以降低部分执行风险，但不等于绝对安全。
+
+## 快速启动
+
+### 环境要求
+
+- Docker Desktop，使用 Linux 容器。
+- 一个兼容 OpenAI API 的聊天模型服务。
+- Tavily API Key。
+
+### 1. 配置服务
+
+```powershell
+Copy-Item .env.example .env
+```
+
+编辑 `.env`，填写：
+
+```dotenv
+OPENAI_API_KEY=你的模型服务密钥
+OPENAI_BASE_URL=https://兼容服务地址/v1
+OPENAI_MODEL=模型名称
+TAVILY_API_KEY=你的Tavily密钥
+```
+
+如果模型服务使用默认 OpenAI 地址，可以不填写 `OPENAI_BASE_URL`。如果启用语义记忆，还需配置该服务支持的嵌入模型名称及其维度；数据库向量列目前固定为 1536 维。
+
+### 2. 构建并启动
+
+```powershell
+docker compose up --build -d
+```
+
+Compose 会启动 PostgreSQL/pgvector、Redis、MCP 搜索服务、FastAPI、ARQ worker 和 Nginx 前端。API 容器启动时会执行 Alembic 数据库迁移。
+
+### 3. 打开工作台
+
+在浏览器访问 [http://127.0.0.1:5173](http://127.0.0.1:5173)，输入产品想法和目标市场，提交研究任务。API 文档可在 [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) 查看。
+
+### 常用维护命令
+
+```powershell
+docker compose ps
+docker compose logs --tail 100 api worker mcp
+docker compose restart api worker mcp frontend
+docker compose down
+```
+
+PostgreSQL 和 Redis 数据保存在 Compose 卷中。`docker compose down` 保留数据；删除卷会清除本地研究记录。
+
+## 本地开发与验证
+
+安装 Python 依赖并启动数据库和缓存：
+
+```powershell
+uv sync --extra dev
+docker compose up -d postgres redis
+uv run alembic upgrade head
+```
+
+分别在终端启动 API、MCP 工具服务和 worker：
+
+```powershell
+uv run uvicorn backend.app.main:app --reload
+uv run python -m backend.mcp_server.server
+uv run python -m backend.app.workers.run
+```
+
+本机运行时，将 `.env` 中 `MCP_SERVER_URL` 设为 `http://127.0.0.1:8001/mcp`；Docker Compose 会为容器设置内部服务地址。前端可以直接通过本地 Nginx 容器访问。
+
+运行测试与代码检查：
+
+```powershell
+uv run python -m pytest -q
+uv run ruff check backend
+uv run ruff format --check backend
+node --check frontend/main.js
+```
+
+## 项目结构
+
+```text
+backend/
+  app/
+    agents/          # Agent 结构化输出模型
+    api/             # 会话、任务、报告、追问和 WebSocket 接口
+    application/     # 事件处理和报告导出用例
+    domain/          # SQLAlchemy 业务实体
+    infrastructure/  # PostgreSQL、Redis、缓存和沙箱适配
+    memory/          # 上下文预算与摘要上下文
+    orchestration/   # LangGraph 状态与协作流程
+    workers/         # ARQ 后台研究任务
+  mcp_server/        # Tavily MCP 搜索工具
+  migrations/        # Alembic 数据库迁移
+  tests/             # 单元与接口测试
+frontend/            # HTML/CSS/JavaScript 页面与 Nginx 配置
+compose.yaml         # 本地服务编排
+pyproject.toml       # Python 依赖和开发工具配置
+uv.lock              # 锁定依赖版本
+```
+
+## 简历描述参考
+
+> 设计并实现本地多智能体竞品调研助手，使用 LangGraph 编排研究、分析、产品建议与质疑流程，通过 MCP 接入 Tavily 搜索；基于 FastAPI、ARQ、Redis 和 WebSocket 实现后台研究任务及实时进度推送，使用 PostgreSQL/pgvector 持久化会话、证据和语义记忆，并支持报告生成与多格式导出。通过 Docker Compose 提供可重复的本地运行环境，并实现受限容器执行示例。
+
+面试介绍时，可以沿“业务问题 → Agent 分工 → 图状态与返工 → 工具协议 → 异步任务和事件持久化 → 上下文取舍 → 安全边界”展开，并结合代码说明为什么每项技术在这个项目中有用。

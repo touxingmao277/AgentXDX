@@ -1,0 +1,71 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.domain.models import Session as ResearchSession
+from backend.app.domain.models import Task
+from backend.app.infrastructure.database import get_session
+
+router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+class CreateSessionRequest(BaseModel):
+    title: str = Field(default="新的研究", min_length=1, max_length=240)
+
+
+class SessionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    title: str
+
+
+@router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
+async def create_session(
+    request: CreateSessionRequest, db: AsyncSession = Depends(get_session)
+) -> ResearchSession:
+    session = ResearchSession(title=request.title.strip() or "新的研究")
+    db.add(session)
+    await db.commit()
+    await db.refresh(session)
+    return session
+
+
+@router.get("/{session_id}", response_model=SessionResponse)
+async def get_session_by_id(
+    session_id: UUID, db: AsyncSession = Depends(get_session)
+) -> ResearchSession:
+    result = await db.execute(select(ResearchSession).where(ResearchSession.id == session_id))
+    session = result.scalar_one_or_none()
+    if session is None:
+        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    return session
+
+
+@router.get("/{session_id}/tasks")
+async def list_session_tasks(
+    session_id: UUID, db: AsyncSession = Depends(get_session)
+) -> list[dict]:
+    if await db.get(ResearchSession, session_id) is None:
+        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    result = await db.execute(
+        select(Task).where(Task.session_id == session_id).order_by(Task.created_at.desc())
+    )
+    return [
+        {"id": str(task.id), "status": task.status, "stage": task.stage}
+        for task in result.scalars().all()
+    ]
+
+
+@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_session(session_id: UUID, db: AsyncSession = Depends(get_session)) -> Response:
+    result = await db.execute(select(ResearchSession).where(ResearchSession.id == session_id))
+    session = result.scalar_one_or_none()
+    if session is None:
+        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    await db.delete(session)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

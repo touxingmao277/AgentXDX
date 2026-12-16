@@ -1,0 +1,124 @@
+from uuid import UUID, uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import configure_mappers
+
+from backend.app.domain.models import Base
+from backend.app.infrastructure.database import get_session
+from backend.app.infrastructure.task_cache import RedisTaskStateCache
+from backend.app.main import app
+
+
+def test_health_endpoint_returns_service_status() -> None:
+    response = TestClient(app).get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "competitor-research-assistant"}
+
+
+def test_initial_schema_contains_design_entities() -> None:
+    expected = {
+        "sessions",
+        "messages",
+        "tasks",
+        "sources",
+        "reports",
+        "summaries",
+        "memories",
+        "task_events",
+    }
+    assert expected <= set(Base.metadata.tables)
+    assert "embedding" in Base.metadata.tables["memories"].columns
+    configure_mappers()
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.ttl: dict[str, int] = {}
+
+    async def set(self, key: str, value: str, ex: int) -> None:
+        self.values[key] = value
+        self.ttl[key] = ex
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+
+async def test_task_cache_round_trips_state_and_applies_expiration() -> None:
+    redis = FakeRedis()
+    cache = RedisTaskStateCache(redis, ttl_seconds=90)  # type: ignore[arg-type]
+    await cache.save("task-123", {"status": "running", "stage": "research"})
+    assert await cache.load("task-123") == {"status": "running", "stage": "research"}
+    assert redis.ttl["task:task-123:state"] == 90
+
+
+class FakeResult:
+    def __init__(self, value):
+        self.value = value
+
+    def scalar_one_or_none(self):
+        return self.value
+
+
+class FakeSessionStore:
+    def __init__(self):
+        self.rows = {}
+
+    def add(self, item):
+        item.id = uuid4()
+        self.rows[item.id] = item
+
+    async def refresh(self, item):
+        return None
+
+    async def execute(self, statement):
+        session_id = next(iter(statement.compile().params.values()))
+        return FakeResult(self.rows.get(UUID(str(session_id))))
+
+    async def delete(self, item):
+        del self.rows[item.id]
+
+    async def commit(self):
+        return None
+
+
+def test_session_api_create_read_delete_example() -> None:
+    fake_db = FakeSessionStore()
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_session] = override_db
+    try:
+        with TestClient(app) as client:
+            created = client.post("/api/sessions", json={"title": "小团队任务管理"})
+            assert created.status_code == 201
+            payload = created.json()
+            session_id = payload["id"]
+            assert payload["title"] == "小团队任务管理"
+
+            read_back = client.get(f"/api/sessions/{session_id}")
+            assert read_back.status_code == 200
+            assert read_back.json() == payload
+
+            removed = client.delete(f"/api/sessions/{session_id}")
+            assert removed.status_code == 204
+            assert client.get(f"/api/sessions/{session_id}").status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_task_event_replay_over_websocket():
+    with TestClient(app) as client:
+        session = client.post("/api/sessions", json={"title": "WebSocket 事件验收"}).json()
+        task_response = client.post(
+            f"/api/sessions/{session['id']}/tasks",
+            json={"idea": "小团队任务看板"},
+        )
+        assert task_response.status_code == 202
+        task_id = task_response.json()["id"]
+        with client.websocket_connect(f"/api/tasks/{task_id}/events/ws") as websocket:
+            event = websocket.receive_json()
+        assert event["sequence"] == 1
+        assert event["type"] == "task_created"
+        client.delete(f"/api/sessions/{session['id']}")

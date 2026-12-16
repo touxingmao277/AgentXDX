@@ -1,0 +1,29 @@
+# 本地密钥与配置；保留公开的示例配置。
+.env
+.env.*
+!.env.example
+
+# Python 环境、缓存与构建产物。
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# 编辑器、操作系统和运行日志。
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# 本地产品规划与实施记录，保留在工作区，不作为公开仓库文档。
+/竞品调研助手详细设计.md
+/任务划分与实施计划.md

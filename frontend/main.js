@@ -4,12 +4,80 @@ const idea = document.querySelector('#idea');
 const market = document.querySelector('#market');
 const count = document.querySelector('#count');
 const error = document.querySelector('#error');
-let activeSessionId = localStorage.getItem('research-session-id');
+// 新打开的页面先进入空白工作区；只有用户选择历史记录才恢复会话。
+let activeSessionId = null;
 let lastReportMarkdown = '';
 let socket;
 let lastSequence = 0;
 let reconnectTimer;
 let taskFinished = false;
+let viewVersion = 0;
+const initialReport = document.querySelector('#report .empty-report').innerHTML;
+const sessionList = document.querySelector('#session-list');
+
+function setThinking(active) {
+  document.querySelector('.progress-card').classList.toggle('is-thinking', active);
+  document.querySelector('.status-dot').setAttribute('aria-label', active ? '正在处理' : '当前没有处理中的任务');
+}
+
+function resetWorkspace() {
+  viewVersion += 1;
+  taskFinished = true;
+  clearTimeout(reconnectTimer);
+  socket?.close();
+  socket = null;
+  window.activeTaskId = null;
+  lastSequence = 0;
+  lastReportMarkdown = '';
+  idea.value = '';
+  market.value = '';
+  count.textContent = '0 / 3000';
+  error.textContent = '';
+  document.querySelector('#report .status-pill').textContent = '等待生成';
+  document.querySelector('#report .empty-report').innerHTML = initialReport;
+  activityList.replaceChildren();
+  setThinking(false);
+  document.querySelectorAll('.agent-list li').forEach((row) => {
+    row.dataset.state = 'pending';
+    row.querySelector('.agent-state').textContent = '待开始';
+  });
+  document.querySelector('#progress-status').textContent = '尚未开始';
+  showNotice('提交想法后，你可以在这里查看研究进展。');
+}
+
+async function loadSessions() {
+  try {
+    const response = await fetch(`${API}/api/sessions`);
+    if (!response.ok) throw new Error('历史会话暂时无法加载');
+    const sessions = await response.json();
+    sessionList.replaceChildren();
+    if (!sessions.length) {
+      sessionList.textContent = '还没有研究记录。';
+      return;
+    }
+    sessions.forEach((session) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'session-item';
+      button.setAttribute('aria-pressed', String(session.id === activeSessionId));
+      const title = document.createElement('strong');
+      title.textContent = session.title;
+      const date = document.createElement('span');
+      date.textContent = new Date(session.created_at).toLocaleString('zh-CN');
+      button.append(title, date);
+      button.addEventListener('click', () => openSession(session));
+      sessionList.appendChild(button);
+    });
+  } catch (cause) { sessionList.textContent = cause.message; }
+}
+
+document.querySelector('#new-session').addEventListener('click', () => {
+  resetWorkspace();
+  activeSessionId = null;
+  document.querySelector('#session-current').textContent = '新会话 · 输入想法后开始';
+  loadSessions();
+  idea.focus();
+});
 
 const activity = document.createElement('section');
 activity.className = 'activity';
@@ -63,7 +131,7 @@ function setAgentStage(stage, state) {
   document.querySelector('#progress-status').textContent = state === 'failed' ? '研究失败' : (state === 'completed' ? '已完成' : (stages[stage] ? `${stages[stage]}中` : '进行中'));
 }
 
-function renderReport(report) {
+function renderReport(report, messages = []) {
   lastReportMarkdown = report.markdown || '';
   const content = report.content || {};
   const card = document.querySelector('#report');
@@ -99,6 +167,26 @@ function renderReport(report) {
   empty.appendChild(actions);
   const followUp = document.createElement('form');
   followUp.className = 'follow-up';
+  const conversation = document.createElement('div');
+  conversation.className = 'conversation-history';
+  const conversationTitle = document.createElement('h4');
+  conversationTitle.textContent = '对话记录';
+  conversation.appendChild(conversationTitle);
+  const addMessage = (role, text) => {
+    const entry = document.createElement('div');
+    entry.className = 'conversation-message';
+    const name = document.createElement('strong');
+    name.textContent = role === 'user' ? '你' : '研究助手';
+    const body = document.createElement('div');
+    body.className = 'conversation-content';
+    if (role === 'assistant') {
+      body.innerHTML = DOMPurify.sanitize(marked.parse(text), {FORBID_TAGS: ['img', 'style', 'iframe', 'form']});
+      body.querySelectorAll('a').forEach((link) => { link.target = '_blank'; link.rel = 'noopener noreferrer'; });
+    } else { body.textContent = text; }
+    entry.append(name, body);
+    conversation.appendChild(entry);
+  };
+  messages.filter((message) => message.content !== lastReportMarkdown).forEach((message) => addMessage(message.role, message.content));
   const label = document.createElement('label');
   label.textContent = '继续提问';
   label.htmlFor = 'follow-up-input';
@@ -109,21 +197,28 @@ function renderReport(report) {
   answer.className = 'follow-up-answer';
   const button = document.createElement('button');
   button.type = 'submit'; button.className = 'export-button'; button.textContent = '发送追问';
-  followUp.append(label, input, button, answer);
+  followUp.append(conversation, label, input, button, answer);
   followUp.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!input.value.trim()) { answer.textContent = '请先填写问题。'; return; }
+    const sessionId = activeSessionId;
+    const question = input.value.trim();
     button.disabled = true; answer.textContent = '正在思考…';
+    answer.classList.add('is-thinking');
     try {
-      const response = await fetch(`${API}/api/sessions/${activeSessionId}/messages`, {
+      const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: input.value.trim() }),
+        body: JSON.stringify({ content: question }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || `请求失败：HTTP ${response.status}`);
-      answer.textContent = `${result.answer}\n\n${result.memory_status}`;
+      if (activeSessionId !== sessionId) return;
+      addMessage('user', question);
+      addMessage('assistant', result.answer);
+      input.value = '';
+      answer.textContent = result.memory_status;
     } catch (cause) { answer.textContent = cause.message; }
-    finally { button.disabled = false; }
+    finally { button.disabled = false; answer.classList.remove('is-thinking'); }
   });
   empty.appendChild(followUp);
 }
@@ -148,31 +243,46 @@ function showNotice(message) {
   intro.textContent = message;
 }
 
-async function restoreSession() {
-  if (!activeSessionId) return;
+async function openSession(session) {
+  resetWorkspace();
+  activeSessionId = session.id;
+  const version = viewVersion;
+  document.querySelector('#session-current').textContent = `当前会话 · ${session.title}`;
+  loadSessions();
   try {
-    const response = await fetch(`${API}/api/sessions/${activeSessionId}`);
-    if (!response.ok) { localStorage.removeItem('research-session-id'); activeSessionId = null; return; }
-    const tasks = await fetch(`${API}/api/sessions/${activeSessionId}/tasks`);
+    const tasks = await fetch(`${API}/api/sessions/${session.id}/tasks`);
     if (!tasks.ok) return;
     const items = await tasks.json();
-    const running = items.find((item) => item.status === 'pending' || item.status === 'running');
+    if (version !== viewVersion) return;
+    const running = items[0]?.status === 'pending' || items[0]?.status === 'running' ? items[0] : null;
     if (running) {
       window.activeTaskId = running.id;
       taskFinished = false;
       lastSequence = 0;
       document.querySelector('#report .status-pill').textContent = '正在研究';
       showNotice('正在恢复研究进度…');
+      setThinking(true);
       connectEvents(running.id);
       return;
     }
     const completed = items.find((item) => item.status === 'succeeded');
     if (completed) {
       window.activeTaskId = completed.id;
-      const report = await fetch(`${API}/api/tasks/${completed.id}/report`).then((res) => res.json());
-      renderReport(report);
+      const [reportResponse, messageResponse] = await Promise.all([
+        fetch(`${API}/api/tasks/${completed.id}/report`),
+        fetch(`${API}/api/sessions/${session.id}/messages`),
+      ]);
+      if (!reportResponse.ok || !messageResponse.ok) throw new Error('无法读取历史报告或对话');
+      const [report, messages] = await Promise.all([reportResponse.json(), messageResponse.json()]);
+      if (version !== viewVersion) return;
+      renderReport(report, messages);
       document.querySelector('#progress-intro').textContent = '已恢复最近一份研究报告。';
       setAgentStage('completed', 'completed');
+    }
+    if (!completed && items[0]?.status === 'failed') {
+      document.querySelector('#report .status-pill').textContent = '研究失败';
+      setAgentStage('failed', 'failed');
+      showNotice('上次研究未完成，请重新提交想法。');
     }
   } catch (cause) { showNotice(`恢复会话失败：${cause.message}`); }
 }
@@ -184,6 +294,7 @@ function connectEvents(taskId) {
   socket = new WebSocket(`${scheme}//${location.host}${API}/api/tasks/${taskId}/events/ws`);
   const currentSocket = socket;
   socket.onmessage = async ({ data }) => {
+    if (currentSocket !== socket || window.activeTaskId !== taskId) return;
     const event = JSON.parse(data);
     if (event.type === 'error') { showNotice(event.message); return; }
     if (event.sequence && event.sequence <= lastSequence) return;
@@ -195,13 +306,16 @@ function connectEvents(taskId) {
       showNotice(payload.message || '正在处理研究任务。');
     } else if (event.type === 'task_failed') {
       taskFinished = true;
+      setThinking(false);
       setAgentStage(payload.stage, 'failed');
       document.querySelector('#report .status-pill').textContent = '研究失败';
       showNotice(payload.error || payload.message || '研究任务失败。');
     } else if (event.type === 'task_completed') {
       taskFinished = true;
+      setThinking(false);
       setAgentStage('completed', 'completed');
       const response = await fetch(`${API}/api/tasks/${taskId}/report`);
+      if (currentSocket !== socket || window.activeTaskId !== taskId) return;
       if (response.ok) renderReport(await response.json());
       showNotice('研究报告已生成。');
     }
@@ -218,6 +332,7 @@ form.addEventListener('submit', async (event) => {
   const productIdea = idea.value.trim();
   if (!productIdea) { error.textContent = '请先填写你的产品想法。'; idea.focus(); return; }
   const button = form.querySelector('button[type="submit"]');
+  const version = viewVersion;
   button.disabled = true; button.textContent = '正在创建研究…';
   error.textContent = '';
   try {
@@ -227,8 +342,11 @@ form.addEventListener('submit', async (event) => {
         body: JSON.stringify({ title: productIdea.slice(0, 60) }),
       });
       if (!created.ok) throw new Error(`创建会话失败：HTTP ${created.status}`);
-      activeSessionId = (await created.json()).id;
-      localStorage.setItem('research-session-id', activeSessionId);
+      const createdSession = await created.json();
+      if (version !== viewVersion) { loadSessions(); return; }
+      activeSessionId = createdSession.id;
+      document.querySelector('#session-current').textContent = `当前会话 · ${productIdea.slice(0, 60)}`;
+      loadSessions();
     }
     const response = await fetch(`${API}/api/sessions/${activeSessionId}/tasks`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -236,9 +354,11 @@ form.addEventListener('submit', async (event) => {
     });
     if (!response.ok) throw new Error((await response.json()).detail || `创建任务失败：HTTP ${response.status}`);
     const task = await response.json();
+    if (version !== viewVersion) { loadSessions(); return; }
     window.activeTaskId = task.id;
     lastSequence = 0;
     taskFinished = false;
+    setThinking(true);
     activityList.replaceChildren();
     document.querySelector('#report .status-pill').textContent = '正在研究';
     document.querySelector('#progress-intro').textContent = '任务已进入后台队列，正在连接实时进度。';
@@ -252,4 +372,4 @@ form.addEventListener('submit', async (event) => {
 });
 
 document.querySelectorAll('.export-list span').forEach((item) => item.remove());
-restoreSession();
+loadSessions();

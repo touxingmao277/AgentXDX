@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -23,6 +24,10 @@ class SessionResponse(BaseModel):
     title: str
 
 
+class SessionListItem(SessionResponse):
+    created_at: datetime
+
+
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
 async def create_session(
     request: CreateSessionRequest, db: AsyncSession = Depends(get_session)
@@ -32,6 +37,12 @@ async def create_session(
     await db.commit()
     await db.refresh(session)
     return session
+
+
+@router.get("", response_model=list[SessionListItem])
+async def list_sessions(db: AsyncSession = Depends(get_session)) -> list[ResearchSession]:
+    result = await db.execute(select(ResearchSession).order_by(ResearchSession.created_at.desc()))
+    return list(result.scalars().all())
 
 
 @router.get("/{session_id}", response_model=SessionResponse)

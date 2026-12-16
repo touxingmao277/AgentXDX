@@ -108,6 +108,38 @@ def test_session_api_create_read_delete_example() -> None:
         app.dependency_overrides.clear()
 
 
+def test_session_list_returns_titles_and_creation_times() -> None:
+    from datetime import UTC, datetime
+
+    class FakeRows:
+        def scalars(self):
+            return self
+
+        def all(self):
+            from backend.app.domain.models import Session
+
+            return [
+                Session(id=uuid4(), title="历史研究", created_at=datetime(2026, 1, 1, tzinfo=UTC))
+            ]
+
+    class FakeDatabase:
+        async def execute(self, _statement):
+            return FakeRows()
+
+    async def override_db():
+        yield FakeDatabase()
+
+    app.dependency_overrides[get_session] = override_db
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/sessions")
+            assert response.status_code == 200
+            assert response.json()[0]["title"] == "历史研究"
+            assert response.json()[0]["created_at"].startswith("2026-01-01")
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_task_event_replay_over_websocket():
     with TestClient(app) as client:
         session = client.post("/api/sessions", json={"title": "WebSocket 事件验收"}).json()

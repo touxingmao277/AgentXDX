@@ -37,7 +37,7 @@
 | LangGraph | 编排研究、分析、产品建议、质疑和返工节点 | 工作流有明确状态、分支和检查点，比单次串行提示更容易观察与恢复 |
 | MCP | 通过协议连接研究工具；Tavily 被封装为 `search_web` 工具 | 将 Agent 的决策与工具服务实现分离，工具可独立发现和测试 |
 | Tavily API | 搜索公开网页并返回来源摘录 | 为竞品研究提供外部资料入口，并保留链接供人工核对 |
-| ARQ、Redis | ARQ 执行独立后台任务；Redis 保存运行热状态并发布任务事件 | 长时间模型/搜索任务不占用 HTTP 请求；Redis Pub/Sub 推送实时进度 |
+| ARQ、Redis | ARQ/Redis 承载独立后台任务队列；Redis Pub/Sub 发布任务进度事件 | 长时间模型/搜索任务不占用 HTTP 请求；实时事件可推送到浏览器 |
 | PostgreSQL、SQLAlchemy、Alembic | 持久化会话、消息、任务、事件、来源和报告，并管理迁移 | 以关系数据保存可查询的业务状态和历史 |
 | pgvector | 保存及检索会话语义记忆 | 为后续追问提供相关历史片段，同时保留会话作用域和来源引用 |
 | Docker、Docker Compose | 启动本地依赖与服务；沙箱示例使用受限容器执行固定文本统计 | 让开发环境可重复，并展示最小权限、无网络和资源上限等隔离实践 |
@@ -95,7 +95,7 @@ flowchart TD
     API --> Export[报告导出]
 ```
 
-接口层接收请求并快速返回任务 ID；ARQ worker 执行耗时的研究流程。任务和事件先写入 PostgreSQL，再发布 Redis 实时事件。浏览器通过 WebSocket 收到阶段更新；重连时可按事件序号从数据库补取。PostgreSQL 是会话、报告和事件的持久数据来源，Redis 用于短期热状态与消息通知。
+接口层接收请求并快速返回任务 ID；ARQ worker 执行耗时的研究流程。任务和事件先写入 PostgreSQL，再发布 Redis 实时事件。浏览器通过 WebSocket 收到阶段更新；重连时可按事件序号从数据库补取。PostgreSQL 是会话、报告和事件的持久数据来源；Redis 用于后台任务队列和消息通知。项目包含 Redis 任务状态缓存适配器及其测试，但当前主任务流程没有调用该缓存。
 
 ## 数据与上下文
 
@@ -191,28 +191,89 @@ node --check frontend/main.js
 
 ## 项目结构
 
+下面按用途列出项目中的源代码、配置、迁移、测试和前端资源。空的 `__init__.py` 文件用于标记 Python 包，便于 Python 按模块路径导入。
+
 ```text
-backend/
-  app/
-    agents/          # Agent 输出和消息意图的结构化模型
-    api/             # 会话管理、消息意图、任务、报告和 WebSocket 接口
-    application/     # 事件处理和报告导出用例
-    domain/          # SQLAlchemy 业务实体
-    infrastructure/  # PostgreSQL、Redis、缓存和沙箱适配
-    memory/          # 上下文预算、摘要及语义记忆服务
-    orchestration/   # LangGraph 状态、审核路由与协作流程
-    workers/         # ARQ 后台研究任务
-  mcp_server/        # Tavily MCP 搜索工具
-  migrations/        # Alembic 数据库迁移
-  tests/             # 单元与接口测试
-frontend/            # HTML/CSS/JavaScript 页面与 Nginx 配置
-compose.yaml         # 本地服务编排
-pyproject.toml       # Python 依赖和开发工具配置
-uv.lock              # 锁定依赖版本
+.
+├── .dockerignore                         # 构建 Docker 镜像时排除本地密钥、缓存和版本库文件
+├── .env.example                          # 环境变量模板；复制为 .env 后填写本机模型与 Tavily 配置
+├── .gitignore                             # 排除密钥、开发缓存、构建产物和本地规划文档，避免提交到 Git
+├── Dockerfile                             # 构建 FastAPI、MCP 服务和 worker 共用的 Python 应用镜像
+├── README.md                              # 项目背景、功能、技术选择、启动方法和代码导航
+├── alembic.ini                            # Alembic 数据库迁移工具配置
+├── compose.yaml                           # 编排 PostgreSQL、Redis、API、worker、MCP 和前端服务
+├── pyproject.toml                         # Python 项目元数据、依赖组及 pytest/Ruff 配置
+├── uv.lock                                # 锁定 Python 依赖版本，保证安装结果可复现
+├── backend/
+│   ├── __init__.py                        # backend Python 包标记
+│   ├── app/
+│   │   ├── __init__.py                    # app Python 包标记
+│   │   ├── config.py                      # 读取并校验模型、数据库、Redis、Tavily 等环境配置
+│   │   ├── main.py                        # 创建 FastAPI 应用、注册接口和生命周期资源
+│   │   ├── agents/
+│   │   │   ├── __init__.py                # agents Python 包标记
+│   │   │   └── schemas.py                 # 定义 Agent 结构化输出及消息意图数据模型
+│   │   ├── api/
+│   │   │   ├── __init__.py                # api Python 包标记
+│   │   │   ├── conversation.py            # 接收消息、分类意图并创建聊天回复或研究任务
+│   │   │   ├── reports.py                 # 查询研究报告及其来源信息
+│   │   │   ├── sessions.py                # 列出、读取和删除会话及其关联数据
+│   │   │   └── tasks.py                   # 查询任务状态、历史事件，并提供 WebSocket 实时事件流
+│   │   ├── application/
+│   │   │   ├── __init__.py                # application Python 包标记
+│   │   │   ├── events.py                  # 将任务事件持久化到 PostgreSQL 并发布 Redis 通知
+│   │   │   └── export.py                  # 将报告导出为 Markdown、PDF 和 DOCX
+│   │   ├── domain/
+│   │   │   ├── __init__.py                # domain Python 包标记
+│   │   │   └── models.py                  # SQLAlchemy 会话、消息、任务、事件、报告与记忆实体
+│   │   ├── infrastructure/
+│   │   │   ├── __init__.py                # infrastructure Python 包标记
+│   │   │   ├── database.py                # 创建数据库连接、会话工厂和 LangGraph 检查点存储
+│   │   │   ├── redis.py                   # 创建 Redis 异步连接并管理应用生命周期
+│   │   │   ├── sandbox.py                 # 在受限 Docker 容器中执行固定的文本统计示例
+│   │   │   └── task_cache.py              # Redis 任务状态缓存适配器；目前未接入主任务流程
+│   │   ├── memory/
+│   │   │   ├── __init__.py                # memory Python 包标记
+│   │   │   ├── context.py                 # 估算上下文预算、裁剪近期历史并生成历史摘要
+│   │   │   └── semantic.py                # 提取、写入并按会话检索 pgvector 语义记忆
+│   │   ├── orchestration/
+│   │   │   ├── __init__.py                # orchestration Python 包标记
+│   │   │   └── graph.py                   # 定义 LangGraph 状态、Agent 节点、审核路由和有限返工
+│   │   └── workers/
+│   │       ├── __init__.py                # workers Python 包标记
+│   │       ├── research.py                # ARQ 后台研究任务入口及任务执行逻辑
+│   │       └── run.py                     # 启动 ARQ worker 并注册任务函数
+│   ├── mcp_server/
+│   │   ├── __init__.py                    # mcp_server Python 包标记
+│   │   └── server.py                      # MCP 服务入口，提供 Tavily 网页搜索工具
+│   ├── migrations/
+│   │   ├── env.py                         # 连接应用模型与 Alembic 迁移执行环境
+│   │   ├── script.py.mako                 # 新建迁移文件时使用的 Alembic 模板
+│   │   └── versions/
+│   │       ├── 0001_initial.py             # 创建应用初始数据表和索引
+│   │       └── 0002_memory_vector_1024.py  # 将语义记忆向量列迁移为 1024 维
+│   └── tests/
+│       ├── test_context.py                 # 验证上下文预算、历史裁剪和摘要处理
+│       ├── test_embeddings.py              # 验证嵌入维度配置与语义记忆兼容逻辑
+│       ├── test_foundation.py               # 验证基础配置、缓存适配器等基础组件
+│       ├── test_intent_routing.py           # 验证普通聊天、追问、研究和澄清的意图路由
+│       ├── test_report_api.py               # 验证报告查询接口
+│       ├── test_report_export.py            # 验证 Markdown、PDF、DOCX 报告导出
+│       ├── test_research_graph.py            # 验证 LangGraph 研究协作及审核返工流程
+│       └── test_session_deletion.py         # 验证会话删除及关联数据清理
+└── frontend/
+    ├── README.md                           # 前端本地访问说明及直接打开 HTML 的限制
+    ├── index.html                          # 工作台页面结构和浏览器加载入口
+    ├── main.js                             # 会话、消息、任务进度、报告展示及导出交互
+    ├── nginx.conf                          # 提供静态页面并将 /api 请求代理到 FastAPI
+    ├── styles.css                          # 工作台样式、响应式布局和思考/任务状态动画
+    └── vendor/
+        ├── dompurify-LICENSE.txt            # DOMPurify 第三方库许可文本
+        ├── marked-LICENSE.md                # Marked 第三方库许可文本
+        ├── marked.min.js                    # 浏览器端 Markdown 渲染库
+        └── purify.min.js                    # 清理 Markdown 渲染结果中的不安全 HTML
 ```
 
 ## 简历描述参考
 
 > 设计并实现本地多智能体竞品调研助手，使用 LangGraph 编排研究、分析、产品建议与质疑流程，通过 MCP 接入 Tavily 搜索；基于 FastAPI、ARQ、Redis 和 WebSocket 实现后台研究任务及实时进度推送，使用 PostgreSQL/pgvector 持久化会话、证据和语义记忆，并支持报告生成与多格式导出。通过 Docker Compose 提供可重复的本地运行环境，并实现受限容器执行示例。
-
-面试介绍时，可以沿“业务问题 → Agent 分工 → 图状态与返工 → 工具协议 → 异步任务和事件持久化 → 上下文取舍 → 安全边界”展开，并结合代码说明为什么每项技术在这个项目中有用。

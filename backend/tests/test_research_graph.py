@@ -74,7 +74,6 @@ async def test_graph_completes_with_sources_and_bounded_critic_retry():
             "idea": "小团队任务管理工具",
             "target_market": "中国",
             "retry_count": 0,
-            "retry_limit": 1,
         },
         config={"configurable": {"thread_id": "acceptance-test"}},
     )

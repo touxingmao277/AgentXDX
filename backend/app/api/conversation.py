@@ -21,6 +21,34 @@ class FollowUpRequest(BaseModel):
     clarify_intent: bool = False
 
 
+def _chat_model(timeout: int) -> ChatOpenAI:
+    settings = get_settings()
+    if not settings.openai_api_key or not settings.openai_model:
+        raise HTTPException(status_code=503, detail="请先配置聊天模型的 API 密钥和模型名称")
+    return ChatOpenAI(
+        api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url or None,
+        model=settings.openai_model,
+        temperature=0,
+        timeout=timeout,
+    )
+
+
+def _embedding_model():
+    """向量列固定为 1536 维；未配置时由调用方降级到会话历史。"""
+    settings = get_settings()
+    if not settings.embedding_model or settings.embedding_dimensions != 1536:
+        return None
+    from langchain_openai import OpenAIEmbeddings
+
+    return OpenAIEmbeddings(
+        api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url or None,
+        model=settings.embedding_model,
+        dimensions=settings.embedding_dimensions,
+    )
+
+
 @router.post("/{session_id}/intent", response_model=MessageIntent)
 async def classify_message(
     session_id: UUID, request: FollowUpRequest, db: AsyncSession = Depends(get_session)
@@ -30,9 +58,7 @@ async def classify_message(
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="消息内容不能为空")
-    settings = get_settings()
-    if not settings.openai_api_key or not settings.openai_model:
-        raise HTTPException(status_code=503, detail="请先配置聊天模型的 API 密钥和模型名称")
+    model = _chat_model(timeout=45)
     rows = await db.execute(
         select(Message)
         .where(Message.session_id == session_id)
@@ -43,13 +69,6 @@ async def classify_message(
         {"role": item.role, "content": item.content[:1200]}
         for item in reversed(rows.scalars().all())
     ]
-    model = ChatOpenAI(
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url or None,
-        model=settings.openai_model,
-        temperature=0,
-        timeout=45,
-    )
     try:
         return await model.with_structured_output(MessageIntent).ainvoke(
             "判断最新消息的意图。chat：问候、日常交流或介绍能力；"
@@ -72,14 +91,7 @@ async def _semantic_matches(
     if settings.embedding_dimensions != 1536:
         return [], "当前向量列为 1536 维；变更维度需先迁移数据库，已降级为历史与摘要"
     try:
-        from langchain_openai import OpenAIEmbeddings
-
-        embeddings = OpenAIEmbeddings(
-            api_key=settings.openai_api_key,
-            base_url=settings.openai_base_url or None,
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dimensions,
-        )
+        embeddings = _embedding_model()
         vector = await embeddings.aembed_query(question)
         if len(vector) != settings.embedding_dimensions:
             raise ValueError("嵌入向量维度不匹配")
@@ -101,14 +113,7 @@ async def _save_user_memory(db: AsyncSession, session_id: UUID, content: str) ->
     if not settings.embedding_model or settings.embedding_dimensions != 1536:
         return
     try:
-        from langchain_openai import OpenAIEmbeddings
-
-        model = OpenAIEmbeddings(
-            api_key=settings.openai_api_key,
-            base_url=settings.openai_base_url or None,
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dimensions,
-        )
+        model = _embedding_model()
         embedding = await model.aembed_query(content)
         if len(embedding) != settings.embedding_dimensions:
             return
@@ -162,16 +167,7 @@ async def follow_up(
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="追问内容不能为空")
-    settings = get_settings()
-    if not settings.openai_api_key or not settings.openai_model:
-        raise HTTPException(status_code=503, detail="请先配置聊天模型的 API 密钥和模型名称")
-    model = ChatOpenAI(
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url or None,
-        model=settings.openai_model,
-        temperature=0,
-        timeout=90,
-    )
+    model = _chat_model(timeout=90)
     rows = await db.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at)
     )

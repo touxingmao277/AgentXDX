@@ -160,6 +160,17 @@ function setAgentStage(stage, state) {
   document.querySelector('#progress-status').textContent = state === 'failed' ? '研究失败' : (state === 'completed' ? '已完成' : (stages[stage] ? `${stages[stage]}中` : '进行中'));
 }
 
+function renderMarkdown(element, text) {
+  // 搜索资料和模型输出不可信，渲染后过滤 HTML 和危险链接。
+  element.innerHTML = DOMPurify.sanitize(marked.parse(text), {
+    FORBID_TAGS: ['img', 'style', 'iframe', 'form'],
+  });
+  element.querySelectorAll('a').forEach((link) => {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  });
+}
+
 function renderReport(report, messages = [], chatOnly = false) {
   lastReportMarkdown = report.markdown || '';
   const content = report.content || {};
@@ -175,14 +186,7 @@ function renderReport(report, messages = [], chatOnly = false) {
   if (!chatOnly) empty.appendChild(intro);
   const article = document.createElement('article');
   article.className = 'report-markdown';
-  // 搜索资料和模型输出不可信，渲染 Markdown 后必须过滤 HTML 和危险链接。
-  article.innerHTML = DOMPurify.sanitize(marked.parse(lastReportMarkdown), {
-    FORBID_TAGS: ['img', 'style', 'iframe', 'form'],
-  });
-  article.querySelectorAll('a').forEach((link) => {
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-  });
+  renderMarkdown(article, lastReportMarkdown);
   if (!chatOnly) empty.appendChild(article);
   const actions = document.createElement('div');
   actions.className = 'report-actions';
@@ -209,8 +213,7 @@ function renderReport(report, messages = [], chatOnly = false) {
     const body = document.createElement('div');
     body.className = 'conversation-content';
     if (role === 'assistant') {
-      body.innerHTML = DOMPurify.sanitize(marked.parse(text), {FORBID_TAGS: ['img', 'style', 'iframe', 'form']});
-      body.querySelectorAll('a').forEach((link) => { link.target = '_blank'; link.rel = 'noopener noreferrer'; });
+      renderMarkdown(body, text);
     } else { body.textContent = text; }
     entry.append(name, body);
     conversation.appendChild(entry);

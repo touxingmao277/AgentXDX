@@ -1,3 +1,4 @@
+import json
 from uuid import UUID
 
 from arq.connections import RedisSettings
@@ -15,8 +16,6 @@ settings = get_settings()
 
 
 async def _search_with_mcp(query: str) -> list[dict]:
-    import json
-
     client = MultiServerMCPClient(
         {
             "research": {
@@ -84,7 +83,6 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                     "idea": task_input["idea"],
                     "target_market": task_input.get("target_market", ""),
                     "retry_count": 0,
-                    "retry_limit": 1,
                 },
                 config={"configurable": {"thread_id": task_id}},
             )

@@ -1,7 +1,6 @@
 import json
 import logging
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,15 +46,3 @@ async def append_task_event(
     except Exception:
         logger.exception("任务事件发布失败，可通过持久事件补取：task_id=%s", task.id)
     return envelope
-
-
-async def update_task_status(task_id: UUID, status: str, error: str | None = None) -> None:
-    from backend.app.infrastructure.database import SessionFactory
-
-    async with SessionFactory() as db:
-        task = await db.get(Task, task_id)
-        if task is None:
-            return
-        task.status = status
-        task.error = error
-        await db.commit()

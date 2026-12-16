@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -16,6 +17,10 @@ from backend.app.infrastructure.database import SessionFactory, get_session
 from backend.app.infrastructure.redis import redis_client
 
 router = APIRouter(prefix="/api", tags=["tasks"])
+
+
+def _event_payload(event: TaskEvent) -> dict:
+    return {"sequence": event.sequence, "type": event.type, "payload": event.payload}
 
 
 class CreateTaskRequest(BaseModel):
@@ -136,17 +141,13 @@ async def stream_task_events(websocket: WebSocket, task_id: UUID) -> None:
                 select(TaskEvent).where(TaskEvent.task_id == task_id).order_by(TaskEvent.sequence)
             )
             for event in result.scalars().all():
-                await websocket.send_json(
-                    {"sequence": event.sequence, "type": event.type, "payload": event.payload}
-                )
+                await websocket.send_json(_event_payload(event))
                 last_sequence = event.sequence
 
         while True:
             item = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if item is None:
                 continue
-            import json
-
             envelope = json.loads(item["data"])
             sequence = int(envelope["sequence"])
             if sequence <= last_sequence:
@@ -159,13 +160,7 @@ async def stream_task_events(websocket: WebSocket, task_id: UUID) -> None:
                         .order_by(TaskEvent.sequence)
                     )
                     for event in missing.scalars().all():
-                        await websocket.send_json(
-                            {
-                                "sequence": event.sequence,
-                                "type": event.type,
-                                "payload": event.payload,
-                            }
-                        )
+                        await websocket.send_json(_event_payload(event))
                         last_sequence = event.sequence
             if sequence > last_sequence:
                 await websocket.send_json(envelope)

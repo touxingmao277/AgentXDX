@@ -28,7 +28,6 @@ class ResearchState(TypedDict, total=False):
     critique: dict[str, Any]
     report: dict[str, Any]
     retry_count: int
-    retry_limit: int
     revision_request: str
     markdown: str
 

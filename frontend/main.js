@@ -247,12 +247,7 @@ function renderReport(report, messages = [], chatOnly = false) {
         answer.textContent = '已开始新的研究，可在协作进度中查看。';
         return;
       }
-      const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: question, clarify_intent: intent === 'clarify' }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || `请求失败：HTTP ${response.status}`);
+      const result = await sendMessage(sessionId, question, intent);
       if (activeSessionId !== sessionId) return;
       addMessage('user', question);
       addMessage('assistant', result.answer);
@@ -344,6 +339,16 @@ async function classifyMessage(sessionId, content) {
   const result = await response.json();
   if (!response.ok) throw new Error(result.detail || '无法判断消息意图');
   return result.intent;
+}
+
+async function sendMessage(sessionId, content, intent) {
+  const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, clarify_intent: intent === 'clarify' }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.detail || `请求失败：HTTP ${response.status}`);
+  return result;
 }
 
 async function startResearch(sessionId, productIdea, targetMarket, version) {
@@ -445,12 +450,7 @@ form.addEventListener('submit', async (event) => {
       await startResearch(sessionId, productIdea, market.value.trim(), version);
     } else {
       button.textContent = '正在回复…';
-      const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({content: productIdea, clarify_intent: intent === 'clarify'}),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || '回复失败');
+      await sendMessage(sessionId, productIdea, intent);
       if (version !== viewVersion) return;
       const history = await fetch(`${API}/api/sessions/${sessionId}/messages`);
       if (!history.ok) throw new Error('无法读取对话记录');

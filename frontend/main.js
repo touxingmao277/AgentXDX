@@ -7,6 +7,35 @@ const error = document.querySelector('#error');
 let activeSessionId = localStorage.getItem('research-session-id');
 let lastReportMarkdown = '';
 let socket;
+let lastSequence = 0;
+let reconnectTimer;
+let taskFinished = false;
+
+const activity = document.createElement('section');
+activity.className = 'activity';
+activity.setAttribute('aria-label', '研究动态');
+const activityHeading = document.createElement('h4');
+activityHeading.textContent = '研究动态';
+const activityList = document.createElement('ol');
+activityList.className = 'activity-list';
+activityList.setAttribute('aria-live', 'polite');
+activity.append(activityHeading, activityList);
+document.querySelector('.progress-bottom').before(activity);
+
+function addActivity(event) {
+  const payload = event.payload || event;
+  const message = payload.error || payload.message;
+  if (!message) return;
+  const item = document.createElement('li');
+  const label = document.createElement('span');
+  label.className = 'activity-label';
+  label.textContent = stages[payload.stage] || (event.type === 'task_failed' ? '任务失败' : '任务');
+  const detail = document.createElement('span');
+  detail.textContent = message;
+  item.append(label, detail);
+  activityList.appendChild(item);
+  activityList.scrollTop = activityList.scrollHeight;
+}
 
 const stages = {
   research: '研究', analysis: '分析', product: '产品', critique: '质疑', report: '报告',
@@ -19,7 +48,7 @@ idea.addEventListener('input', () => {
 
 function setAgentStage(stage, state) {
   const order = ['research', 'analysis', 'product', 'critique'];
-  const index = order.indexOf(stage);
+  const index = stage === 'report' || stage === 'completed' ? order.length : order.indexOf(stage);
   document.querySelectorAll('.agent-list li').forEach((row, rowIndex) => {
     const label = row.querySelector('.agent-state');
     row.dataset.state = rowIndex < index ? 'done' : (rowIndex === index && state === 'running' ? 'active' : 'pending');
@@ -47,10 +76,17 @@ function renderReport(report) {
   const intro = document.createElement('p');
   intro.textContent = `竞品 ${content.competitors?.length || 0} 款 · 来源 ${content.sources?.length || 0} 条`;
   empty.appendChild(intro);
-  const pre = document.createElement('pre');
-  pre.className = 'report-markdown';
-  pre.textContent = lastReportMarkdown;
-  empty.appendChild(pre);
+  const article = document.createElement('article');
+  article.className = 'report-markdown';
+  // 搜索资料和模型输出不可信，渲染 Markdown 后必须过滤 HTML 和危险链接。
+  article.innerHTML = DOMPurify.sanitize(marked.parse(lastReportMarkdown), {
+    FORBID_TAGS: ['img', 'style', 'iframe', 'form'],
+  });
+  article.querySelectorAll('a').forEach((link) => {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  });
+  empty.appendChild(article);
   const actions = document.createElement('div');
   actions.className = 'report-actions';
   for (const [label, format] of [['复制报告', 'copy'], ['下载 MD', 'md'], ['下载 PDF', 'pdf'], ['下载 Word', 'docx']]) {
@@ -120,6 +156,16 @@ async function restoreSession() {
     const tasks = await fetch(`${API}/api/sessions/${activeSessionId}/tasks`);
     if (!tasks.ok) return;
     const items = await tasks.json();
+    const running = items.find((item) => item.status === 'pending' || item.status === 'running');
+    if (running) {
+      window.activeTaskId = running.id;
+      taskFinished = false;
+      lastSequence = 0;
+      document.querySelector('#report .status-pill').textContent = '正在研究';
+      showNotice('正在恢复研究进度…');
+      connectEvents(running.id);
+      return;
+    }
     const completed = items.find((item) => item.status === 'succeeded');
     if (completed) {
       window.activeTaskId = completed.id;
@@ -132,28 +178,39 @@ async function restoreSession() {
 }
 
 function connectEvents(taskId) {
+  clearTimeout(reconnectTimer);
   socket?.close();
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   socket = new WebSocket(`${scheme}//${location.host}${API}/api/tasks/${taskId}/events/ws`);
+  const currentSocket = socket;
   socket.onmessage = async ({ data }) => {
     const event = JSON.parse(data);
     if (event.type === 'error') { showNotice(event.message); return; }
+    if (event.sequence && event.sequence <= lastSequence) return;
+    if (event.sequence) lastSequence = event.sequence;
+    addActivity(event);
     const payload = event.payload || event;
     if (event.type === 'stage_started') {
       setAgentStage(payload.stage, 'running');
       showNotice(payload.message || '正在处理研究任务。');
     } else if (event.type === 'task_failed') {
+      taskFinished = true;
       setAgentStage(payload.stage, 'failed');
       document.querySelector('#report .status-pill').textContent = '研究失败';
       showNotice(payload.error || payload.message || '研究任务失败。');
     } else if (event.type === 'task_completed') {
+      taskFinished = true;
       setAgentStage('completed', 'completed');
       const response = await fetch(`${API}/api/tasks/${taskId}/report`);
       if (response.ok) renderReport(await response.json());
       showNotice('研究报告已生成。');
     }
   };
-  socket.onerror = () => showNotice('实时连接中断。刷新页面可恢复已保存的任务状态。');
+  socket.onclose = () => {
+    if (currentSocket !== socket || taskFinished || window.activeTaskId !== taskId) return;
+    showNotice('实时连接已断开，正在重新连接并恢复进度…');
+    reconnectTimer = setTimeout(() => connectEvents(taskId), 2000);
+  };
 }
 
 form.addEventListener('submit', async (event) => {
@@ -180,6 +237,9 @@ form.addEventListener('submit', async (event) => {
     if (!response.ok) throw new Error((await response.json()).detail || `创建任务失败：HTTP ${response.status}`);
     const task = await response.json();
     window.activeTaskId = task.id;
+    lastSequence = 0;
+    taskFinished = false;
+    activityList.replaceChildren();
     document.querySelector('#report .status-pill').textContent = '正在研究';
     document.querySelector('#progress-intro').textContent = '任务已进入后台队列，正在连接实时进度。';
     document.querySelector('#progress-status').textContent = '排队中';

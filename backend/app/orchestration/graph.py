@@ -88,8 +88,11 @@ def build_research_graph(
         if state.get("target_market"):
             query += f" {state['target_market']}"
         if state.get("revision_request"):
+            await progress("research", "根据审核意见补充搜索资料")
             query += f" {state['revision_request']}"
+        await progress("research", "正在通过 Tavily 搜索竞品和公开资料")
         results = await search(query)
+        await progress("research", f"搜索完成，找到 {len(results)} 条资料，正在识别竞品")
         sources = [
             {
                 "id": f"S{index}",
@@ -107,6 +110,7 @@ def build_research_graph(
             f"搜索资料：{sources}"
         )
         findings = await structured.ainvoke(prompt)
+        await progress("research", f"已整理 {len(findings.competitors)} 款候选竞品及来源")
         valid_ids = {source["id"] for source in sources}
         for competitor in findings.competitors:
             competitor.source_ids = [
@@ -125,6 +129,7 @@ def build_research_graph(
             f"竞品：{state.get('findings', {})}\n"
             f"来源：{state.get('sources', [])}"
         )
+        await progress("analysis", "竞品对比已整理，正在交给产品 Agent")
         return {"analysis": _json(result)}
 
     async def propose(state: ResearchState) -> dict[str, Any]:
@@ -136,6 +141,7 @@ def build_research_graph(
             f"想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
             f"竞品分析：{state.get('analysis', {})}"
         )
+        await progress("product", "产品建议已生成，正在交给质疑 Agent")
         return {"proposal": _json(result)}
 
     async def critique(state: ResearchState) -> dict[str, Any]:
@@ -149,6 +155,7 @@ def build_research_graph(
             f"来源：{state.get('sources', [])}\n竞品：{state.get('findings', {})}\n"
             f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}"
         )
+        await progress("critique", "来源检查完成，正在判断是否需要补充资料")
         return {"critique": _json(result)}
 
     def route_after_critique(state: ResearchState) -> str:

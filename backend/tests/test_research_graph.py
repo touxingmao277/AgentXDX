@@ -82,4 +82,4 @@ async def test_graph_completes_with_sources_and_bounded_critic_retry():
     assert result["report"]["competitors"][0]["source_ids"] == ["S1"]
     assert "样例页面" in result["markdown"]
     assert "MVP 建议" in result["markdown"]
-    assert stages.count("research") == 2
+    assert stages.count("research") >= 2

@@ -2,6 +2,7 @@ const API = '';
 const form = document.querySelector('#research-form');
 const idea = document.querySelector('#idea');
 const market = document.querySelector('#market');
+const researchFocus = document.querySelector('#research-focus');
 const count = document.querySelector('#count');
 const error = document.querySelector('#error');
 // 新打开的页面先进入空白工作区；只有用户选择历史记录才恢复会话。
@@ -15,6 +16,9 @@ let viewVersion = 0;
 const initialReport = document.querySelector('#report .empty-report').innerHTML;
 const sessionList = document.querySelector('#session-list');
 const retryButton = document.querySelector('#retry-task');
+const cancelButton = document.querySelector('#cancel-task');
+const systemStatus = document.querySelector('#system-status');
+const taskHistory = document.querySelector('#task-history');
 
 function setThinking(active) {
   document.querySelector('.progress-card').classList.toggle('is-thinking', active);
@@ -32,9 +36,12 @@ function resetWorkspace() {
   lastReportMarkdown = '';
   idea.value = '';
   market.value = '';
+  researchFocus.value = '';
   count.textContent = '0 / 3000';
   error.textContent = '';
   retryButton.hidden = true;
+  cancelButton.hidden = true;
+  taskHistory.replaceChildren();
   document.querySelector('#report .status-pill').textContent = '等待生成';
   document.querySelector('#report .empty-report').innerHTML = initialReport;
   activityList.replaceChildren();
@@ -176,6 +183,11 @@ function renderMarkdown(element, text) {
 function renderReport(report, messages = [], chatOnly = false) {
   lastReportMarkdown = report.markdown || '';
   const content = report.content || {};
+  if (!chatOnly) {
+    idea.value = content.idea || idea.value;
+    market.value = content.target_market || '';
+    researchFocus.value = content.research_focus || '';
+  }
   const card = document.querySelector('#report');
   card.querySelector('.status-pill').textContent = chatOnly ? '对话中' : '研究完成';
   const empty = card.querySelector('.empty-report');
@@ -200,6 +212,22 @@ function renderReport(report, messages = [], chatOnly = false) {
     actions.appendChild(button);
   }
   if (!chatOnly) empty.appendChild(actions);
+  if (!chatOnly) {
+    const rerun = document.createElement('button');
+    rerun.type = 'button';
+    rerun.className = 'export-button';
+    rerun.textContent = '按新条件重新研究';
+    rerun.addEventListener('click', async () => {
+      if (!activeSessionId || !idea.value.trim()) return;
+      try {
+        await startResearch(activeSessionId, idea.value.trim(), market.value.trim(), viewVersion);
+        showNotice('已创建新的研究版本，之前的报告会保留。');
+      } catch (cause) {
+        showNotice(cause.message || '无法创建新的研究版本。');
+      }
+    });
+    actions.appendChild(rerun);
+  }
   const followUp = document.createElement('form');
   followUp.className = 'follow-up';
   const conversation = document.createElement('div');
@@ -292,6 +320,7 @@ async function openSession(session) {
     if (!tasks.ok) return;
     const items = await tasks.json();
     if (version !== viewVersion) return;
+    renderTaskHistory(items);
     const running = items[0]?.status === 'pending' || items[0]?.status === 'running' ? items[0] : null;
     if (running) {
       window.activeTaskId = running.id;
@@ -301,6 +330,7 @@ async function openSession(session) {
       showNotice('正在恢复研究进度…');
       setThinking(true);
       connectEvents(running.id);
+      cancelButton.hidden = false;
       return;
     }
     if (items[0]?.status === 'failed') {
@@ -308,8 +338,19 @@ async function openSession(session) {
       document.querySelector('#report .status-pill').textContent = '研究失败';
       setAgentStage(items[0].stage, 'failed');
       retryButton.hidden = false;
-      showNotice(items[0].error || '研究未完成，可以从失败步骤继续。');
+      const labels = {
+        model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
+        database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
+        task_timeout: '任务超时', unknown_error: '未知错误',
+      };
+      showNotice(`${labels[items[0].error_code] || '研究未完成'}：${items[0].error || ''}`);
+      cancelButton.hidden = true;
       return;
+    }
+    if (items[0]?.status === 'cancelled') {
+      document.querySelector('#report .status-pill').textContent = '已取消';
+      document.querySelector('#progress-status').textContent = '已取消';
+      showNotice('研究任务已取消。');
     }
     const completed = items.find((item) => item.status === 'succeeded');
     if (completed) {
@@ -359,7 +400,11 @@ async function sendMessage(sessionId, content, intent) {
 async function startResearch(sessionId, productIdea, targetMarket, version) {
   const response = await fetch(`${API}/api/sessions/${sessionId}/tasks`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idea: productIdea, target_market: targetMarket }),
+    body: JSON.stringify({
+      idea: productIdea,
+      target_market: targetMarket,
+      research_focus: researchFocus.value.trim(),
+    }),
   });
   if (!response.ok) throw new Error((await response.json()).detail || `创建任务失败：HTTP ${response.status}`);
   const task = await response.json();
@@ -368,6 +413,7 @@ async function startResearch(sessionId, productIdea, targetMarket, version) {
   lastSequence = 0;
   taskFinished = false;
   setThinking(true);
+  cancelButton.hidden = false;
   activityList.replaceChildren();
   document.querySelector('#report .status-pill').textContent = '正在研究';
   showNotice('任务已进入后台队列，正在连接实时进度。');
@@ -398,8 +444,14 @@ function connectEvents(taskId, afterSequence = lastSequence) {
       setThinking(false);
       setAgentStage(payload.stage, 'failed');
       document.querySelector('#report .status-pill').textContent = '研究失败';
-      showNotice(payload.error || payload.message || '研究任务失败。');
+      const labels = {
+        model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
+        database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
+        task_timeout: '任务超时', unknown_error: '未知错误',
+      };
+      showNotice(`${labels[payload.error_code] || '研究失败'}：${payload.error || payload.message || ''}`);
       retryButton.hidden = false;
+      cancelButton.hidden = true;
     } else if (event.type === 'task_retrying') {
       taskFinished = false;
       setThinking(true);
@@ -409,6 +461,7 @@ function connectEvents(taskId, afterSequence = lastSequence) {
       taskFinished = false;
       setThinking(true);
       retryButton.hidden = true;
+      cancelButton.hidden = false;
       document.querySelector('#progress-status').textContent = '继续执行';
       showNotice(payload.message || '正在从失败步骤继续。');
     } else if (event.type === 'task_completed') {
@@ -428,6 +481,17 @@ function connectEvents(taskId, afterSequence = lastSequence) {
         renderReport(report, messages);
       }
       showNotice('研究报告已生成。');
+      cancelButton.hidden = true;
+      const tasksResponse = await fetch(`${API}/api/sessions/${sessionId}/tasks`);
+      if (tasksResponse.ok) renderTaskHistory(await tasksResponse.json());
+    } else if (event.type === 'task_cancelled') {
+      taskFinished = true;
+      setThinking(false);
+      retryButton.hidden = true;
+      cancelButton.hidden = true;
+      document.querySelector('#report .status-pill').textContent = '已取消';
+      document.querySelector('#progress-status').textContent = '已取消';
+      showNotice(payload.message || '研究任务已取消。');
     }
   };
   socket.onclose = () => {
@@ -466,6 +530,75 @@ retryButton.addEventListener('click', async () => {
     retryButton.textContent = '从失败步骤继续';
   }
 });
+
+cancelButton.addEventListener('click', async () => {
+  if (!window.activeTaskId || cancelButton.disabled) return;
+  cancelButton.disabled = true;
+  cancelButton.textContent = '正在取消…';
+  try {
+    const response = await fetch(`${API}/api/tasks/${window.activeTaskId}/cancel`, {method: 'POST'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || '无法取消任务');
+    taskFinished = true;
+    setThinking(false);
+    cancelButton.hidden = true;
+    document.querySelector('#report .status-pill').textContent = '已取消';
+    document.querySelector('#progress-status').textContent = '已取消';
+    showNotice('研究任务已取消；正在进行的外部请求返回后会停止后续步骤。');
+  } catch (cause) {
+    showNotice(cause.message || '取消任务失败。');
+  } finally {
+    cancelButton.disabled = false;
+    cancelButton.textContent = '取消研究';
+  }
+});
+
+async function refreshSystemStatus() {
+  try {
+    const response = await fetch(`${API}/api/system/status`);
+    if (!response.ok) throw new Error();
+    const status = await response.json();
+    const labels = [
+      ['chat_model', '聊天模型', 'configured'],
+      ['tavily', 'Tavily', 'configured'],
+      ['embedding_model', '嵌入模型', 'configured'],
+      ['postgres', 'PostgreSQL', 'healthy'],
+      ['redis', 'Redis', 'healthy'],
+    ];
+    systemStatus.replaceChildren(...labels.map(([key, label, property]) => {
+      const item = document.createElement('span');
+      item.textContent = `${label}${status[key][property] ? (property === 'configured' ? '已配置' : '正常') : (property === 'configured' ? '未配置' : '不可用')}`;
+      return item;
+    }));
+  } catch {
+    systemStatus.textContent = '系统状态暂不可用';
+  }
+}
+
+function renderTaskHistory(items) {
+  taskHistory.replaceChildren();
+  if (!items.length) return;
+  const heading = document.createElement('strong');
+  heading.textContent = '本会话研究版本';
+  taskHistory.appendChild(heading);
+  const labels = {succeeded: '已完成', failed: '失败', cancelled: '已取消', running: '进行中', pending: '排队中'};
+  items.forEach((item, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'task-version';
+    button.textContent = `研究 ${items.length - index} · ${labels[item.status] || item.status}`;
+    button.disabled = item.status !== 'succeeded';
+    button.addEventListener('click', async () => {
+      const response = await fetch(`${API}/api/tasks/${item.id}/report`);
+      if (!response.ok) return;
+      window.activeTaskId = item.id;
+      renderReport(await response.json());
+      document.querySelector('#report .status-pill').textContent = `研究 ${items.length - index}`;
+      taskHistory.querySelectorAll('button').forEach((entry) => entry.setAttribute('aria-pressed', String(entry === button)));
+    });
+    taskHistory.appendChild(button);
+  });
+}
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -522,3 +655,5 @@ form.addEventListener('submit', async (event) => {
 
 document.querySelectorAll('.export-list span').forEach((item) => item.remove());
 loadSessions();
+refreshSystemStatus();
+setInterval(refreshSystemStatus, 30000);

@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.app.api.conversation import router as conversation_router
 from backend.app.api.reports import router as reports_router
 from backend.app.api.sessions import router as sessions_router
+from backend.app.api.system import router as system_router
 from backend.app.api.tasks import router as tasks_router
 from backend.app.config import get_settings
 
@@ -16,6 +17,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
 )
+app.include_router(system_router)
 app.include_router(sessions_router)
 app.include_router(tasks_router)
 app.include_router(reports_router)

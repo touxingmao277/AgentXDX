@@ -48,6 +48,7 @@ class MessageIntent(BaseModel):
 class ResearchReport(BaseModel):
     idea: str
     target_market: str
+    research_focus: str = ""
     researched_at: str
     competitors: list[Competitor]
     analysis: CompetitorAnalysis

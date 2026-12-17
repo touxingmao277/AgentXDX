@@ -1,3 +1,5 @@
+import pytest
+
 from backend.app.agents.schemas import (
     Competitor,
     CompetitorAnalysis,
@@ -5,6 +7,7 @@ from backend.app.agents.schemas import (
     ProductProposal,
     ResearchFindings,
 )
+from backend.app.application.task_errors import TaskCancelled
 from backend.app.orchestration.graph import build_research_graph
 
 
@@ -178,3 +181,32 @@ async def test_failed_node_can_resume_from_its_start_without_repeating_completed
 
     assert len(searches) == 1
     assert result["report"]["idea"] == "小团队任务管理"
+
+
+async def test_cancelled_graph_stops_before_the_next_agent():
+    checks = 0
+    searches = []
+    model = FakeModel()
+
+    async def check_cancelled():
+        nonlocal checks
+        checks += 1
+        return checks > 1
+
+    async def search(query):
+        searches.append(query)
+        return []
+
+    async def progress(stage, message):
+        pass
+
+    graph = build_research_graph(model, search, progress, check_cancelled=check_cancelled)
+
+    with pytest.raises(TaskCancelled):
+        await graph.ainvoke(
+            {"task_id": "cancel", "idea": "小团队任务管理", "retry_count": 0},
+            config={"configurable": {"thread_id": "cancel-before-analysis"}},
+        )
+
+    assert len(searches) == 1
+    assert model.values[CompetitorAnalysis]

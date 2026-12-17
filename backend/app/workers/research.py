@@ -1,4 +1,6 @@
 import json
+import logging
+import time
 from uuid import UUID
 
 from arq import Retry
@@ -6,15 +8,22 @@ from arq.connections import RedisSettings
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from sqlalchemy import select
 
 from backend.app.application.events import append_task_event
 from backend.app.application.retry import RETRY_DELAYS, is_retryable_error
+from backend.app.application.task_errors import (
+    ModelConfigurationError,
+    TaskCancelled,
+    classify_task_error,
+)
 from backend.app.config import get_settings
 from backend.app.domain.models import Message, Report, Source, Task
 from backend.app.infrastructure.database import SessionFactory
 from backend.app.orchestration.graph import build_research_graph
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 async def _search_with_mcp(query: str) -> list[dict]:
@@ -45,23 +54,53 @@ async def _search_with_mcp(query: str) -> list[dict]:
 async def run_research_task(ctx: dict, task_id: str) -> None:
     task_uuid = UUID(task_id)
     job_try = ctx.get("job_try", 1)
+    started_at = time.monotonic()
+    stage_started_at = started_at
+    current_stage = "config"
     async with SessionFactory() as db:
-        task = await db.get(Task, task_uuid)
-        if task is None or task.status == "succeeded":
+        task = await db.scalar(select(Task).where(Task.id == task_uuid).with_for_update())
+        if task is None or task.status in {"succeeded", "cancelled"}:
             return
+        session_id = task.session_id
+        current_stage = task.stage
         task.status = "running"
         await db.commit()
         await append_task_event(db, task, "task_started", "research", "研究任务开始")
 
     async def progress(stage: str, message: str) -> None:
+        nonlocal current_stage, stage_started_at
+        if stage != current_stage:
+            logger.info(
+                "研究步骤完成 task_id=%s session_id=%s stage=%s elapsed_ms=%d",
+                task_uuid,
+                session_id,
+                current_stage,
+                int((time.monotonic() - stage_started_at) * 1000),
+            )
+            stage_started_at = time.monotonic()
+        current_stage = stage
+        logger.info(
+            "研究步骤推进 task_id=%s session_id=%s stage=%s message=%s",
+            task_uuid,
+            session_id,
+            stage,
+            message[:160],
+        )
+        if await check_cancelled():
+            raise TaskCancelled("研究任务已取消")
         async with SessionFactory() as event_db:
             event_task = await event_db.get(Task, task_uuid)
             if event_task is not None:
                 await append_task_event(event_db, event_task, "stage_started", stage, message)
 
+    async def check_cancelled() -> bool:
+        async with SessionFactory() as check_db:
+            current = await check_db.get(Task, task_uuid)
+            return current is None or current.status == "cancelled"
+
     try:
         if not settings.openai_api_key or not settings.openai_model:
-            raise RuntimeError("请在 .env 中配置 OPENAI_API_KEY 和 OPENAI_MODEL")
+            raise ModelConfigurationError("请配置聊天模型密钥和模型名称")
         model = ChatOpenAI(
             api_key=settings.openai_api_key,
             base_url=settings.openai_base_url or None,
@@ -73,7 +112,11 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
         async with AsyncPostgresSaver.from_conn_string(checkpoint_url) as checkpointer:
             await checkpointer.setup()
             graph = build_research_graph(
-                model, _search_with_mcp, progress, checkpointer=checkpointer
+                model,
+                _search_with_mcp,
+                progress,
+                checkpointer=checkpointer,
+                check_cancelled=check_cancelled,
             )
             async with SessionFactory() as db:
                 task = await db.get(Task, task_uuid)
@@ -89,13 +132,14 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                     "task_id": task_id,
                     "idea": task_input["idea"],
                     "target_market": task_input.get("target_market", ""),
+                    "research_focus": task_input.get("research_focus", ""),
                     "retry_count": 0,
                 },
                 config=graph_config,
             )
         async with SessionFactory() as db:
-            task = await db.get(Task, task_uuid)
-            if task is None:
+            task = await db.scalar(select(Task).where(Task.id == task_uuid).with_for_update())
+            if task is None or task.status == "cancelled":
                 return
             for source in result.get("sources", []):
                 db.add(
@@ -106,28 +150,66 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                         snippet=source.get("snippet", ""),
                     )
                 )
-            db.add(
-                Report(
-                    task_id=task_uuid,
-                    structured_content=result["report"],
-                    markdown=result["markdown"],
+            existing_report = await db.scalar(select(Report).where(Report.task_id == task_uuid))
+            if existing_report is None:
+                db.add(
+                    Report(
+                        task_id=task_uuid,
+                        structured_content=result["report"],
+                        markdown=result["markdown"],
+                    )
                 )
-            )
-            db.add(
-                Message(session_id=task.session_id, role="assistant", content=result["markdown"])
-            )
+                db.add(
+                    Message(
+                        session_id=task.session_id, role="assistant", content=result["markdown"]
+                    )
+                )
             task.status = "succeeded"
+            task.error = None
+            task.error_code = None
             await db.commit()
             await append_task_event(db, task, "task_completed", "completed", "研究报告已生成")
+            logger.info(
+                "研究任务完成 task_id=%s session_id=%s elapsed_ms=%d",
+                task_uuid,
+                session_id,
+                int((time.monotonic() - started_at) * 1000),
+            )
     except Exception as exc:
-        safe_error = str(exc)[:500]
+        if isinstance(exc, TaskCancelled):
+            async with SessionFactory() as db:
+                task = await db.get(Task, task_uuid)
+                if task is not None and task.status != "cancelled":
+                    task.status = "cancelled"
+                    await db.commit()
+                    await append_task_event(
+                        db, task, "task_cancelled", "cancelled", "研究任务已取消"
+                    )
+            logger.info(
+                "研究任务取消 task_id=%s session_id=%s stage=%s elapsed_ms=%d",
+                task_uuid,
+                session_id,
+                current_stage,
+                int((time.monotonic() - started_at) * 1000),
+            )
+            return
+
+        logger.exception(
+            "研究任务异常 task_id=%s session_id=%s stage=%s attempt=%s",
+            task_uuid,
+            session_id,
+            current_stage,
+            job_try,
+        )
+        failure = classify_task_error(exc, current_stage)
         retry = is_retryable_error(exc) and job_try <= len(RETRY_DELAYS)
         delay = RETRY_DELAYS[job_try - 1] if retry else None
         async with SessionFactory() as db:
             task = await db.get(Task, task_uuid)
-            if task is not None:
+            if task is not None and task.status != "cancelled":
                 task.status = "pending" if retry else "failed"
-                task.error = safe_error
+                task.error = failure.message
+                task.error_code = failure.code
                 await db.commit()
                 await append_task_event(
                     db,
@@ -140,9 +222,14 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                     )
                     if retry
                     else "研究任务失败",
-                    {"error": safe_error, "attempt": job_try, "delay_seconds": delay},
+                    {
+                        "error": failure.message,
+                        "error_code": failure.code,
+                        "attempt": job_try,
+                        "delay_seconds": delay,
+                    },
                 )
-        if retry:
+        if retry and not await check_cancelled():
             raise Retry(defer=delay)
 
 

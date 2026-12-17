@@ -12,6 +12,7 @@ from backend.app.agents.schemas import (
     ResearchFindings,
     ResearchReport,
 )
+from backend.app.application.task_errors import TaskCancelled, TavilySearchError
 
 SearchFunction = Callable[[str], Awaitable[list[dict[str, Any]]]]
 ProgressFunction = Callable[[str, str], Awaitable[None]]
@@ -30,6 +31,12 @@ class ResearchState(TypedDict, total=False):
     retry_count: int
     revision_request: str
     markdown: str
+    research_focus: str
+
+
+async def _ensure_not_cancelled(check_cancelled: Callable[[], Awaitable[bool]] | None) -> None:
+    if check_cancelled and await check_cancelled():
+        raise TaskCancelled("研究任务已取消")
 
 
 def _json(model: Any) -> dict[str, Any]:
@@ -41,6 +48,7 @@ def _render_markdown(report: ResearchReport) -> str:
         f"# 竞品调研与产品建议：{report.idea}",
         "",
         f"- 目标市场：{report.target_market or '未指定'}",
+        f"- 研究重点：{report.research_focus or '未指定'}",
         f"- 调研时间：{report.researched_at}",
         "",
         "## 竞品概览",
@@ -80,17 +88,24 @@ def build_research_graph(
     progress: ProgressFunction,
     retry_limit: int = 1,
     checkpointer: Any | None = None,
+    check_cancelled: Callable[[], Awaitable[bool]] | None = None,
 ):
     async def research(state: ResearchState) -> dict[str, Any]:
+        await _ensure_not_cancelled(check_cancelled)
         await progress("research", "正在搜索公开资料")
         query = f"{state['idea']} 竞品 产品 功能"
         if state.get("target_market"):
             query += f" {state['target_market']}"
+        if state.get("research_focus"):
+            query += f" {state['research_focus']}"
         if state.get("revision_request"):
             await progress("research", "根据审核意见补充搜索资料")
             query += f" {state['revision_request']}"
         await progress("research", "正在通过 Tavily 搜索竞品和公开资料")
-        results = await search(query)
+        try:
+            results = await search(query)
+        except Exception as exc:
+            raise TavilySearchError(str(exc)) from exc
         await progress("research", f"搜索完成，找到 {len(results)} 条资料，正在识别竞品")
         sources = [
             {
@@ -120,12 +135,14 @@ def build_research_graph(
         return {"sources": sources, "findings": _json(findings)}
 
     async def analyze(state: ResearchState) -> dict[str, Any]:
+        await _ensure_not_cancelled(check_cancelled)
         await progress("analysis", "正在比较竞品差异")
         structured = model.with_structured_output(CompetitorAnalysis)
         result = await structured.ainvoke(
             "你是产品分析师。区分来源事实与分析判断；只使用竞品与来源编号，证据不足列入缺口。\n"
             f"想法：{state['idea']}\n"
             f"竞品：{state.get('findings', {})}\n"
+            f"研究重点：{state.get('research_focus', '')}\n"
             f"来源：{state.get('sources', [])}"
             f"\n审核意见：{state.get('revision_request', '')}"
         )
@@ -133,12 +150,14 @@ def build_research_graph(
         return {"analysis": _json(result)}
 
     async def propose(state: ResearchState) -> dict[str, Any]:
+        await _ensure_not_cancelled(check_cancelled)
         await progress("product", "正在形成第一版产品建议")
         structured = model.with_structured_output(ProductProposal)
         result = await structured.ainvoke(
             "你是产品经理。基于用户想法和竞品分析提出可验证的 MVP 建议。建议与事实分开，"
             "不确定的业务前提放入 assumptions。\n"
             f"想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
+            f"研究重点：{state.get('research_focus', '')}\n"
             f"竞品分析：{state.get('analysis', {})}"
             f"\n审核意见：{state.get('revision_request', '')}"
         )
@@ -146,6 +165,7 @@ def build_research_graph(
         return {"proposal": _json(result)}
 
     async def critique(state: ResearchState) -> dict[str, Any]:
+        await _ensure_not_cancelled(check_cancelled)
         await progress("critique", "正在检查来源与未验证假设")
         structured = model.with_structured_output(Critique)
         result = await structured.ainvoke(
@@ -187,6 +207,7 @@ def build_research_graph(
         return state.get("critique", {}).get("revision_target", "report")
 
     async def report(state: ResearchState) -> dict[str, Any]:
+        await _ensure_not_cancelled(check_cancelled)
         await progress("report", "正在整理带来源的研究报告")
         findings = ResearchFindings.model_validate(state.get("findings", {}))
         analysis = CompetitorAnalysis.model_validate(state.get("analysis", {}))
@@ -195,6 +216,7 @@ def build_research_graph(
         report_model = ResearchReport(
             idea=state["idea"],
             target_market=state.get("target_market", ""),
+            research_focus=state.get("research_focus", ""),
             researched_at=datetime.now(UTC).isoformat(),
             competitors=findings.competitors,
             analysis=analysis,

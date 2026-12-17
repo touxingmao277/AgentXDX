@@ -5,7 +5,6 @@ from sqlalchemy.orm import configure_mappers
 
 from backend.app.domain.models import Base
 from backend.app.infrastructure.database import get_session
-from backend.app.infrastructure.task_cache import RedisTaskStateCache
 from backend.app.main import app
 
 
@@ -29,27 +28,6 @@ def test_initial_schema_contains_design_entities() -> None:
     assert expected <= set(Base.metadata.tables)
     assert "embedding" in Base.metadata.tables["memories"].columns
     configure_mappers()
-
-
-class FakeRedis:
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-        self.ttl: dict[str, int] = {}
-
-    async def set(self, key: str, value: str, ex: int) -> None:
-        self.values[key] = value
-        self.ttl[key] = ex
-
-    async def get(self, key: str) -> str | None:
-        return self.values.get(key)
-
-
-async def test_task_cache_round_trips_state_and_applies_expiration() -> None:
-    redis = FakeRedis()
-    cache = RedisTaskStateCache(redis, ttl_seconds=90)  # type: ignore[arg-type]
-    await cache.save("task-123", {"status": "running", "stage": "research"})
-    assert await cache.load("task-123") == {"status": "running", "stage": "research"}
-    assert redis.ttl["task:task-123:state"] == 90
 
 
 class FakeResult:

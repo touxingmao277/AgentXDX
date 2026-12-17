@@ -8,6 +8,8 @@ STALE_TASK_AFTER = timedelta(minutes=20)
 
 def is_retryable_error(error: Exception) -> bool:
     """只重试网络暂时故障、超时、限流和服务端错误。"""
+    if error.__class__.__name__ == "TavilySearchError" and error.__cause__:
+        return is_retryable_error(error.__cause__)
     if isinstance(error, (TimeoutError, ConnectionError)) or type(error).__name__ in {
         "APITimeoutError",
         "APIConnectionError",

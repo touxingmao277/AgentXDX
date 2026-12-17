@@ -79,6 +79,8 @@ async def list_session_tasks(
                     if stale
                     else task.error
                 ),
+                "error_code": task.error_code,
+                "input": task.input,
             }
         )
     return items

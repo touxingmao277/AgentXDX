@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.application.events import append_task_event
 from backend.app.application.retry import is_task_stale
+from backend.app.application.task_errors import classify_task_error
 from backend.app.config import get_settings
 from backend.app.domain.models import Message, Task, TaskEvent
 from backend.app.domain.models import Session as ResearchSession
@@ -27,6 +28,7 @@ def _event_payload(event: TaskEvent) -> dict:
 class CreateTaskRequest(BaseModel):
     idea: str = Field(min_length=1, max_length=3000)
     target_market: str = Field(default="", max_length=120)
+    research_focus: str = Field(default="", max_length=1000)
 
 
 class TaskResponse(BaseModel):
@@ -37,6 +39,7 @@ class TaskResponse(BaseModel):
     status: str
     stage: str
     error: str | None = None
+    error_code: str | None = None
 
 
 class EventResponse(BaseModel):
@@ -70,7 +73,11 @@ async def create_task(
         session_id=session_id,
         status="pending",
         stage="queued",
-        input={"idea": idea, "target_market": request.target_market.strip()},
+        input={
+            "idea": idea,
+            "target_market": request.target_market.strip(),
+            "research_focus": request.research_focus.strip(),
+        },
     )
     db.add(task)
     db.add(Message(session_id=session_id, role="user", content=idea))
@@ -92,10 +99,17 @@ async def create_task(
             await queue.aclose()
     except Exception as exc:
         task.status = "failed"
-        task.error = f"任务队列不可用：{str(exc)[:300]}"
+        failure = classify_task_error(exc, "queue")
+        task.error = failure.message
+        task.error_code = failure.code
         await db.commit()
         await append_task_event(
-            db, task, "task_failed", "failed", "任务无法进入后台队列", {"error": task.error}
+            db,
+            task,
+            "task_failed",
+            "failed",
+            task.error,
+            {"error": task.error, "error_code": task.error_code},
         )
     return task
 
@@ -105,6 +119,21 @@ async def get_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> Ta
     task = await db.get(Task, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="找不到这个研究任务")
+    return task
+
+
+@router.post("/tasks/{task_id}/cancel", response_model=TaskResponse)
+async def cancel_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> Task:
+    task = await db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if task is None:
+        raise HTTPException(status_code=404, detail="找不到这个研究任务")
+    if task.status not in {"pending", "running"}:
+        raise HTTPException(status_code=409, detail="只有等待中或执行中的任务可以取消")
+    task.status = "cancelled"
+    task.error = None
+    task.error_code = None
+    await db.commit()
+    await append_task_event(db, task, "task_cancelled", "cancelled", "研究任务已取消")
     return task
 
 
@@ -124,6 +153,7 @@ async def retry_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> 
     task.status = "pending"
     task.stage = "queued"
     task.error = None
+    task.error_code = None
     await db.commit()
     await append_task_event(db, task, "task_retry_scheduled", "queued", "已安排从失败步骤继续重试")
 
@@ -139,10 +169,17 @@ async def retry_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> 
             await queue.aclose()
     except Exception as exc:
         task.status = "failed"
-        task.error = f"任务队列不可用：{str(exc)[:300]}"
+        failure = classify_task_error(exc, "queue")
+        task.error = failure.message
+        task.error_code = failure.code
         await db.commit()
         await append_task_event(
-            db, task, "task_failed", "failed", "任务无法进入后台队列", {"error": task.error}
+            db,
+            task,
+            "task_failed",
+            "failed",
+            task.error,
+            {"error": task.error, "error_code": task.error_code},
         )
         raise HTTPException(status_code=503, detail=task.error) from exc
     return task

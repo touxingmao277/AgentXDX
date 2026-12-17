@@ -22,12 +22,17 @@
 - 根据消息和近期上下文判断意图：普通聊天、已有报告追问、新研究任务或需要澄清的问题分别处理。
 - 使用 Tavily 搜索公开资料，并记录标题、链接、摘录和获取时间。
 - 由四个 Agent 按 LangGraph 流程协作；审核结果指定需要返工的环节，自动返工最多一次。
+- 研究进行中可以取消任务；取消会记录状态，当前外部请求结束后不再执行后续 Agent 或搜索步骤。
+- 失败任务会归类为模型配置、Tavily 搜索、PostgreSQL、Redis、超时或未知错误，并在网页显示对应的处理提示。
+- 页面提供轻量运行状态卡，检查聊天模型、Tavily、嵌入模型、PostgreSQL 和 Redis 是否已配置或可连接。
+- 同一会话可以按新的目标市场和研究重点重新发起研究；每个研究版本独立保存，旧报告不会被覆盖。
 - 研究步骤完成后由 LangGraph 检查点保存进度；临时网络、超时、限流或服务端故障最多自动重试两次，最终失败后可从失败步骤继续；超过 20 分钟没有进度的任务会提示为可能中断，可手动接续。
 - 通过 WebSocket 推送任务阶段和状态；事件保存在数据库，可按序号补取。
 - 保存会话、消息、任务、来源、报告、摘要、语义记忆和 LangGraph 检查点。
 - 支持上下文窗口预算、每个会话一份的持续摘要，以及配置嵌入模型后的 pgvector 语义检索。
 - 在网页查看与复制报告，并导出 Markdown、PDF 和 Word。
 - 提供一个受限 Docker 文本分析执行示例，演示对执行环境施加资源和权限边界。
+- 日志记录任务 ID、会话 ID、阶段、状态、耗时和重试次数，便于定位任务卡住或失败的原因。
 
 ## 技术栈与设计思路
 
@@ -64,6 +69,9 @@ flowchart LR
     C -->|修改方案| P
     C -->|无需返工或达到上限| D[结构化报告与来源]
     D --> W[网页、复制与文件导出]
+    W -->|可修改市场和研究重点后重做| R
+    W -->|用户取消| X[任务标记为已取消]
+    X -. 当前外部请求结束后检查 .-> R
 ```
 
 1. **研究 Agent** 根据产品想法和目标市场搜索候选竞品，整理可追溯来源。搜索摘要是线索，不能自动视为已经核实的完整事实。
@@ -84,10 +92,15 @@ flowchart TD
     API --> Router[消息意图分类]
     Router -->|聊天 / 追问 / 澄清| Model[OpenAI 兼容模型]
     Router -->|研究请求| Queue[ARQ 任务队列]
+    Browser -->|取消研究| API
+    Browser -->|状态检查| Status[轻量配置与服务检查]
+    Status --> DB
+    Status --> Redis
     API --> DB[(PostgreSQL + pgvector)]
     Queue --> Worker[独立 Worker]
+    Worker -->|检查取消状态| DB
     Worker --> Graph[LangGraph 工作流]
-    Graph --> Model[OpenAI 兼容模型]
+    Graph --> Model
     Graph --> MCP[MCP 客户端]
     MCP --> Tavily[Tavily 搜索服务]
     Worker --> DB
@@ -96,7 +109,7 @@ flowchart TD
     API --> Export[报告导出]
 ```
 
-接口层接收请求并快速返回任务 ID；ARQ worker 执行耗时的研究流程。任务和事件先写入 PostgreSQL，再发布 Redis 实时事件。浏览器通过 WebSocket 收到阶段更新；重连时可按事件序号从数据库补取。PostgreSQL 是会话、报告和事件的持久数据来源；Redis 用于后台任务队列和消息通知。项目包含 Redis 任务状态缓存适配器及其测试，但当前主任务流程没有调用该缓存。
+接口层接收请求并快速返回任务 ID；ARQ worker 执行耗时的研究流程。任务和事件先写入 PostgreSQL，再发布 Redis 实时事件。浏览器通过 WebSocket 收到阶段更新；重连时可按事件序号从数据库补取。PostgreSQL 是会话、报告和事件的持久数据来源；Redis 用于后台任务队列和消息通知。任务取消、错误分类和运行状态检查都通过独立接口完成，避免把基础设施细节暴露给页面。
 
 ## 数据与上下文
 
@@ -212,12 +225,12 @@ node --check frontend/main.js
 ```text
 .
 ├── .dockerignore                         # 构建 Docker 镜像时排除本地密钥、缓存和版本库文件
-├── .env.example                          # 环境变量模板；复制为 .env 后填写本机模型与 Tavily 配置
-├── .gitignore                             # 排除密钥、开发缓存、构建产物和本地规划文档，避免提交到 Git
-├── Dockerfile                             # 构建 FastAPI、MCP 服务和 worker 共用的 Python 应用镜像
+├── .env.example                         # 环境变量模板；复制为 .env 后填写本机模型与 Tavily 配置
+├── .gitignore                        # 排除密钥、开发缓存、构建产物和本地规划文档，避免提交到 Git
+├── Dockerfile                          # 构建 FastAPI、MCP 服务和 worker 共用的 Python 应用镜像
 ├── README.md                              # 项目背景、功能、技术选择、启动方法和代码导航
 ├── alembic.ini                            # Alembic 数据库迁移工具配置
-├── compose.yaml                           # 编排 PostgreSQL、Redis、API、worker、MCP 和前端服务
+├── compose.yaml                         # 编排 PostgreSQL、Redis、API、worker、MCP 和前端服务
 ├── pyproject.toml                         # Python 项目元数据、依赖组及 pytest/Ruff 配置
 ├── uv.lock                                # 锁定 Python 依赖版本，保证安装结果可复现
 ├── backend/
@@ -234,12 +247,14 @@ node --check frontend/main.js
 │   │   │   ├── conversation.py            # 接收消息、分类意图并创建聊天回复或研究任务
 │   │   │   ├── reports.py                 # 查询研究报告及其来源信息
 │   │   │   ├── sessions.py                # 列出、读取和删除会话及其关联数据
-│   │   │   └── tasks.py                   # 查询任务状态、历史事件，并提供 WebSocket 实时事件流
+│   │   │   ├── tasks.py             # 创建、取消、重试任务，查询状态和事件并提供 WebSocket 实时流
+│   │   │   └── system.py                  # 返回模型、Tavily、数据库和 Redis 的轻量状态
 │   │   ├── application/
 │   │   │   ├── __init__.py                # application Python 包标记
 │   │   │   ├── events.py                  # 将任务事件持久化到 PostgreSQL 并发布 Redis 通知
 │   │   │   ├── export.py                  # 将报告导出为 Markdown、PDF 和 DOCX
-│   │   │   └── retry.py                   # 判断任务故障是否适合自动重试并定义等待间隔
+│   │   │   ├── retry.py                   # 判断任务故障是否适合自动重试并定义等待间隔
+│   │   │   └── task_errors.py             # 将后台异常转换为稳定错误类别和用户提示
 │   │   ├── domain/
 │   │   │   ├── __init__.py                # domain Python 包标记
 │   │   │   └── models.py                  # SQLAlchemy 会话、消息、任务、事件、报告与记忆实体
@@ -248,7 +263,6 @@ node --check frontend/main.js
 │   │   │   ├── database.py                # 创建数据库连接、会话工厂和 LangGraph 检查点存储
 │   │   │   ├── redis.py                   # 创建 Redis 异步连接并管理应用生命周期
 │   │   │   ├── sandbox.py                 # 在受限 Docker 容器中执行固定的文本统计示例
-│   │   │   └── task_cache.py              # Redis 任务状态缓存适配器；目前未接入主任务流程
 │   │   ├── memory/
 │   │   │   ├── __init__.py                # memory Python 包标记
 │   │   │   ├── context.py                 # 估算上下文预算、裁剪近期历史并组装模型上下文
@@ -270,18 +284,21 @@ node --check frontend/main.js
 │   │   └── versions/
 │   │       ├── 0001_initial.py             # 创建应用初始数据表和索引
 │   │       ├── 0002_memory_vector_1024.py  # 将语义记忆向量列迁移为 1024 维
-│   │       └── 0003_single_current_summary.py # 每个会话只保留一份当前摘要并建立唯一约束
+│   │       ├── 0003_single_current_summary.py # 每个会话只保留一份当前摘要并建立唯一约束
+│   │       └── 0004_task_error_code.py        # 为任务保存可展示的错误类别
 │   └── tests/
 │       ├── test_context.py                 # 验证上下文预算、历史裁剪和摘要处理
 │       ├── test_embeddings.py              # 验证嵌入维度配置与语义记忆兼容逻辑
-│       ├── test_foundation.py               # 验证基础配置、缓存适配器等基础组件
+│       ├── test_foundation.py               # 验证基础配置和基础组件
+│       ├── test_full_workflow.py         # 模拟搜索和模型，验收会话、研究、报告、导出和删除全流程
 │       ├── test_intent_routing.py           # 验证普通聊天、追问、研究和澄清的意图路由
 │       ├── test_report_api.py               # 验证报告查询接口
 │       ├── test_report_export.py            # 验证 Markdown、PDF、DOCX 报告导出
 │       ├── test_research_graph.py            # 验证 LangGraph 研究协作及审核返工流程
 │       ├── test_retry.py                    # 验证暂时故障分类、自动重试次数和手动重试保护
 │       ├── test_session_deletion.py         # 验证会话删除及关联数据清理
-│       └── test_summary.py                  # 验证摘要创建、增量更新和无新消息时复用当前摘要
+│       ├── test_summary.py                  # 验证摘要创建、增量更新和无新消息时复用当前摘要
+│       └── test_task_management.py          # 验证取消、错误分类和系统状态接口
 └── frontend/
     ├── README.md                           # 前端本地访问说明及直接打开 HTML 的限制
     ├── index.html                          # 工作台页面结构和浏览器加载入口
@@ -295,4 +312,8 @@ node --check frontend/main.js
         └── purify.min.js                    # 清理 Markdown 渲染结果中的不安全 HTML
 ```
 
-`backend/migrations/versions/` 中的文件按编号记录数据库结构变化：`0001_initial.py` 创建最初的数据表和索引；`0002_memory_vector_1024.py` 将语义记忆向量列调整为 1024 维；`0003_single_current_summary.py` 清理同一会话多余的旧摘要，只保留最新一份，并建立唯一约束，确保之后每个会话只能有一份当前摘要。服务启动时会自动应用尚未执行的迁移。
+`backend/migrations/versions/` 中的文件按编号记录数据库结构变化：`0001_initial.py` 创建最初的数据表和索引；`0002_memory_vector_1024.py` 将语义记忆向量列调整为 1024 维；`0003_single_current_summary.py` 清理同一会话多余的旧摘要，只保留最新一份，并建立唯一约束；`0004_task_error_code.py` 为任务增加错误类别列。服务启动时会自动应用尚未执行的迁移。
+
+## 测试覆盖
+
+完整流程测试使用假的模型、搜索工具和任务队列，不会调用真实模型或 Tavily 服务，也不会产生外部费用。测试按以下顺序验证：创建会话 → 创建研究任务 → 模拟搜索和四个 Agent → 生成报告 → 导出 Markdown/PDF/Word → 在同一会话创建第二个研究版本 → 删除会话。其余单元测试覆盖上下文摘要、意图路由、返工与重试、取消、错误分类、报告接口和会话删除。

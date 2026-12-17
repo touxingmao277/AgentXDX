@@ -30,6 +30,14 @@ async def append_task_event(
     task.stage = stage
     db.add(event)
     await db.commit()
+    logger.info(
+        "研究任务事件 task_id=%s session_id=%s event=%s stage=%s sequence=%s",
+        task.id,
+        task.session_id,
+        event_type,
+        stage,
+        sequence,
+    )
     envelope = {
         "task_id": str(task.id),
         "sequence": sequence,

@@ -8,11 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.agents.schemas import MessageIntent
 from backend.app.config import get_settings
-from backend.app.domain.models import Memory, Message, Summary
+from backend.app.domain.models import Memory, Message
 from backend.app.domain.models import Session as ResearchSession
 from backend.app.infrastructure.database import get_session
 from backend.app.memory.context import WindowMessage, build_context, select_recent_messages
 from backend.app.memory.semantic import SemanticMemory
+from backend.app.memory.summary import ConversationSummaryService
 
 router = APIRouter(prefix="/api/sessions", tags=["conversation"])
 
@@ -111,21 +112,11 @@ async def follow_up(
     )
     all_messages = [WindowMessage(item.role, item.content) for item in rows.scalars().all()]
     older, recent = select_recent_messages(all_messages, token_budget=6000)
-    summary = ""
-    if older:
-        summarized = await model.ainvoke(
-            "压缩以下研究会话，保留用户目标、约束、事实来源编号和待验证问题。"
-            "不得把推测改写为事实。\n" + build_context("", older, [])
-        )
-        summary = str(summarized.content)
-        db.add(
-            Summary(
-                session_id=session_id, content=summary, covered_message_range={"count": len(older)}
-            )
-        )
+    summary_service = ConversationSummaryService()
+    summary_state = await summary_service.update_if_needed(db, session_id, older, model)
     semantic_memory = SemanticMemory(get_settings())
     matches = await semantic_memory.find(db, session_id, question)
-    context = build_context(summary, recent, matches.contents)
+    context = build_context(summary_state.content, recent, matches.contents)
     answer = await model.ainvoke(
         "你是友好的产品研究助手。自然回应问候和普通交流；涉及已有研究时依据上下文回答。"
         "如果用户的问题含糊，可以询问他想直接讨论还是开展竞品调研。"

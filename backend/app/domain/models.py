@@ -101,6 +101,7 @@ class Report(Base):
 
 class Summary(Base):
     __tablename__ = "summaries"
+    __table_args__ = (UniqueConstraint("session_id", name="uq_summaries_session_id"),)
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     session_id: Mapped[UUID] = mapped_column(

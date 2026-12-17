@@ -172,6 +172,16 @@ def test_task_event_replay_over_websocket(monkeypatch):
             await connection.execute(
                 "UPDATE tasks SET status = 'failed' WHERE id = $1", UUID(task_id)
             )
+            await connection.execute(
+                """
+                INSERT INTO task_events (id, task_id, sequence, type, payload)
+                VALUES ($1, $2, 2, 'task_retrying', $3::jsonb)
+                ON CONFLICT (task_id, sequence) DO NOTHING
+                """,
+                uuid4(),
+                UUID(task_id),
+                '{"stage":"retry_wait","message":"自动重试"}',
+            )
         finally:
             await connection.close()
 
@@ -190,6 +200,11 @@ def test_task_event_replay_over_websocket(monkeypatch):
                 event = websocket.receive_json()
             assert event["sequence"] == 1
             assert event["type"] == "task_created"
+            asyncio.run(finish_task(task_id))
+            with client.websocket_connect(f"/api/tasks/{task_id}/events/ws?after=1") as websocket:
+                retry_event = websocket.receive_json()
+            assert retry_event["sequence"] == 2
+            assert retry_event["type"] == "task_retrying"
         finally:
             if task_id:
                 asyncio.run(finish_task(task_id))

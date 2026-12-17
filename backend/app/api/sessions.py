@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.application.retry import is_task_stale
 from backend.app.domain.models import Session as ResearchSession
 from backend.app.domain.models import Task
 from backend.app.infrastructure.database import get_session
@@ -65,10 +66,22 @@ async def list_session_tasks(
     result = await db.execute(
         select(Task).where(Task.session_id == session_id).order_by(Task.created_at.desc())
     )
-    return [
-        {"id": str(task.id), "status": task.status, "stage": task.stage}
-        for task in result.scalars().all()
-    ]
+    items = []
+    for task in result.scalars().all():
+        stale = task.status in {"pending", "running"} and is_task_stale(task.updated_at)
+        items.append(
+            {
+                "id": str(task.id),
+                "status": "failed" if stale else task.status,
+                "stage": task.stage,
+                "error": (
+                    "任务超过 20 分钟没有进度，可能已中断；可以从失败步骤继续。"
+                    if stale
+                    else task.error
+                ),
+            }
+        )
+    return items
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

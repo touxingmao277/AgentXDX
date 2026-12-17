@@ -22,6 +22,7 @@
 - 根据消息和近期上下文判断意图：普通聊天、已有报告追问、新研究任务或需要澄清的问题分别处理。
 - 使用 Tavily 搜索公开资料，并记录标题、链接、摘录和获取时间。
 - 由四个 Agent 按 LangGraph 流程协作；审核结果指定需要返工的环节，自动返工最多一次。
+- 研究步骤完成后由 LangGraph 检查点保存进度；临时网络、超时、限流或服务端故障最多自动重试两次，最终失败后可从失败步骤继续；超过 20 分钟没有进度的任务会提示为可能中断，可手动接续。
 - 通过 WebSocket 推送任务阶段和状态；事件保存在数据库，可按序号补取。
 - 保存会话、消息、任务、来源、报告、摘要、语义记忆和 LangGraph 检查点。
 - 支持上下文窗口预算、每个会话一份的持续摘要，以及配置嵌入模型后的 pgvector 语义检索。
@@ -37,7 +38,7 @@
 | LangGraph | 编排研究、分析、产品建议、质疑和返工节点 | 工作流有明确状态、分支和检查点，比单次串行提示更容易观察与恢复 |
 | MCP | 通过协议连接研究工具；Tavily 被封装为 `search_web` 工具 | 将 Agent 的决策与工具服务实现分离，工具可独立发现和测试 |
 | Tavily API | 搜索公开网页并返回来源摘录 | 为竞品研究提供外部资料入口，并保留链接供人工核对 |
-| ARQ、Redis | ARQ/Redis 承载独立后台任务队列；Redis Pub/Sub 发布任务进度事件 | 长时间模型/搜索任务不占用 HTTP 请求；实时事件可推送到浏览器 |
+| ARQ、Redis | ARQ/Redis 承载独立后台任务队列和有限重试；Redis Pub/Sub 发布任务进度事件 | 长时间模型/搜索任务不占用 HTTP 请求；临时故障可延迟重试，实时事件可推送到浏览器 |
 | PostgreSQL、SQLAlchemy、Alembic | 持久化会话、消息、任务、事件、来源和报告，并管理迁移 | 以关系数据保存可查询的业务状态和历史 |
 | pgvector | 保存及检索会话语义记忆 | 为后续追问提供相关历史片段，同时保留会话作用域和来源引用 |
 | Docker、Docker Compose | 启动本地依赖与服务；沙箱示例使用受限容器执行固定文本统计 | 让开发环境可重复，并展示最小权限、无网络和资源上限等隔离实践 |
@@ -237,7 +238,8 @@ node --check frontend/main.js
 │   │   ├── application/
 │   │   │   ├── __init__.py                # application Python 包标记
 │   │   │   ├── events.py                  # 将任务事件持久化到 PostgreSQL 并发布 Redis 通知
-│   │   │   └── export.py                  # 将报告导出为 Markdown、PDF 和 DOCX
+│   │   │   ├── export.py                  # 将报告导出为 Markdown、PDF 和 DOCX
+│   │   │   └── retry.py                   # 判断任务故障是否适合自动重试并定义等待间隔
 │   │   ├── domain/
 │   │   │   ├── __init__.py                # domain Python 包标记
 │   │   │   └── models.py                  # SQLAlchemy 会话、消息、任务、事件、报告与记忆实体
@@ -277,6 +279,7 @@ node --check frontend/main.js
 │       ├── test_report_api.py               # 验证报告查询接口
 │       ├── test_report_export.py            # 验证 Markdown、PDF、DOCX 报告导出
 │       ├── test_research_graph.py            # 验证 LangGraph 研究协作及审核返工流程
+│       ├── test_retry.py                    # 验证暂时故障分类、自动重试次数和手动重试保护
 │       ├── test_session_deletion.py         # 验证会话删除及关联数据清理
 │       └── test_summary.py                  # 验证摘要创建、增量更新和无新消息时复用当前摘要
 └── frontend/

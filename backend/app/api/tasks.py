@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.application.events import append_task_event
+from backend.app.application.retry import is_task_stale
 from backend.app.config import get_settings
 from backend.app.domain.models import Message, Task, TaskEvent
 from backend.app.domain.models import Session as ResearchSession
@@ -107,6 +108,46 @@ async def get_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> Ta
     return task
 
 
+@router.post("/tasks/{task_id}/retry", response_model=TaskResponse, status_code=202)
+async def retry_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> Task:
+    task = await db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if task is None:
+        raise HTTPException(status_code=404, detail="找不到这个研究任务")
+    stale = task.status in {"pending", "running"} and is_task_stale(task.updated_at)
+    if task.status != "failed" and not stale:
+        raise HTTPException(status_code=409, detail="只有失败的任务可以重新尝试")
+
+    task_input = dict(task.input)
+    attempt = int(task_input.get("manual_retry_count", 0)) + 1
+    task_input["manual_retry_count"] = attempt
+    task.input = task_input
+    task.status = "pending"
+    task.stage = "queued"
+    task.error = None
+    await db.commit()
+    await append_task_event(db, task, "task_retry_scheduled", "queued", "已安排从失败步骤继续重试")
+
+    try:
+        queue = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
+        try:
+            await queue.enqueue_job(
+                "run_research_task",
+                str(task.id),
+                _job_id=f"{task.id}:manual:{attempt}",
+            )
+        finally:
+            await queue.aclose()
+    except Exception as exc:
+        task.status = "failed"
+        task.error = f"任务队列不可用：{str(exc)[:300]}"
+        await db.commit()
+        await append_task_event(
+            db, task, "task_failed", "failed", "任务无法进入后台队列", {"error": task.error}
+        )
+        raise HTTPException(status_code=503, detail=task.error) from exc
+    return task
+
+
 @router.get("/tasks/{task_id}/events", response_model=list[EventResponse])
 async def get_task_events(
     task_id: UUID,
@@ -124,12 +165,14 @@ async def get_task_events(
 
 
 @router.websocket("/tasks/{task_id}/events/ws")
-async def stream_task_events(websocket: WebSocket, task_id: UUID) -> None:
+async def stream_task_events(
+    websocket: WebSocket, task_id: UUID, after: int = Query(default=0, ge=0)
+) -> None:
     await websocket.accept()
     pubsub = redis_client.pubsub()
     channel = f"task:{task_id}:events"
     await pubsub.subscribe(channel)
-    last_sequence = 0
+    last_sequence = after
     try:
         async with SessionFactory() as db:
             task = await db.get(Task, task_id)
@@ -138,7 +181,9 @@ async def stream_task_events(websocket: WebSocket, task_id: UUID) -> None:
                 await websocket.close(code=4404)
                 return
             result = await db.execute(
-                select(TaskEvent).where(TaskEvent.task_id == task_id).order_by(TaskEvent.sequence)
+                select(TaskEvent)
+                .where(TaskEvent.task_id == task_id, TaskEvent.sequence > last_sequence)
+                .order_by(TaskEvent.sequence)
             )
             for event in result.scalars().all():
                 await websocket.send_json(_event_payload(event))

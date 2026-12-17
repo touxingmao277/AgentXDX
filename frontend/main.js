@@ -14,6 +14,7 @@ let taskFinished = false;
 let viewVersion = 0;
 const initialReport = document.querySelector('#report .empty-report').innerHTML;
 const sessionList = document.querySelector('#session-list');
+const retryButton = document.querySelector('#retry-task');
 
 function setThinking(active) {
   document.querySelector('.progress-card').classList.toggle('is-thinking', active);
@@ -33,6 +34,7 @@ function resetWorkspace() {
   market.value = '';
   count.textContent = '0 / 3000';
   error.textContent = '';
+  retryButton.hidden = true;
   document.querySelector('#report .status-pill').textContent = '等待生成';
   document.querySelector('#report .empty-report').innerHTML = initialReport;
   activityList.replaceChildren();
@@ -301,6 +303,14 @@ async function openSession(session) {
       connectEvents(running.id);
       return;
     }
+    if (items[0]?.status === 'failed') {
+      window.activeTaskId = items[0].id;
+      document.querySelector('#report .status-pill').textContent = '研究失败';
+      setAgentStage(items[0].stage, 'failed');
+      retryButton.hidden = false;
+      showNotice(items[0].error || '研究未完成，可以从失败步骤继续。');
+      return;
+    }
     const completed = items.find((item) => item.status === 'succeeded');
     if (completed) {
       window.activeTaskId = completed.id;
@@ -322,11 +332,6 @@ async function openSession(session) {
       if (version !== viewVersion) return;
       renderReport({markdown: '', content: {}}, messages, true);
       showNotice('已恢复历史对话。');
-    }
-    if (!completed && items[0]?.status === 'failed') {
-      document.querySelector('#report .status-pill').textContent = '研究失败';
-      setAgentStage('failed', 'failed');
-      showNotice('上次研究未完成，请重新提交想法。');
     }
   } catch (cause) { showNotice(`恢复会话失败：${cause.message}`); }
 }
@@ -371,11 +376,11 @@ async function startResearch(sessionId, productIdea, targetMarket, version) {
   document.querySelector('.progress-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-function connectEvents(taskId) {
+function connectEvents(taskId, afterSequence = lastSequence) {
   clearTimeout(reconnectTimer);
   socket?.close();
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  socket = new WebSocket(`${scheme}//${location.host}${API}/api/tasks/${taskId}/events/ws`);
+  socket = new WebSocket(`${scheme}//${location.host}${API}/api/tasks/${taskId}/events/ws?after=${afterSequence}`);
   const currentSocket = socket;
   socket.onmessage = async ({ data }) => {
     if (currentSocket !== socket || window.activeTaskId !== taskId) return;
@@ -394,6 +399,18 @@ function connectEvents(taskId) {
       setAgentStage(payload.stage, 'failed');
       document.querySelector('#report .status-pill').textContent = '研究失败';
       showNotice(payload.error || payload.message || '研究任务失败。');
+      retryButton.hidden = false;
+    } else if (event.type === 'task_retrying') {
+      taskFinished = false;
+      setThinking(true);
+      document.querySelector('#progress-status').textContent = '等待自动重试';
+      showNotice(payload.message || '遇到暂时故障，稍后自动重试。');
+    } else if (event.type === 'task_retry_scheduled') {
+      taskFinished = false;
+      setThinking(true);
+      retryButton.hidden = true;
+      document.querySelector('#progress-status').textContent = '继续执行';
+      showNotice(payload.message || '正在从失败步骤继续。');
     } else if (event.type === 'task_completed') {
       taskFinished = true;
       setThinking(false);
@@ -416,9 +433,39 @@ function connectEvents(taskId) {
   socket.onclose = () => {
     if (currentSocket !== socket || taskFinished || window.activeTaskId !== taskId) return;
     showNotice('实时连接已断开，正在重新连接并恢复进度…');
-    reconnectTimer = setTimeout(() => connectEvents(taskId), 2000);
+    reconnectTimer = setTimeout(() => connectEvents(taskId, lastSequence), 2000);
   };
 }
+
+retryButton.addEventListener('click', async () => {
+  const taskId = window.activeTaskId;
+  if (!taskId || retryButton.disabled) return;
+  retryButton.disabled = true;
+  retryButton.textContent = '正在安排…';
+  try {
+    const history = await fetch(`${API}/api/tasks/${taskId}/events`);
+    if (!history.ok) throw new Error('无法读取任务进度');
+    const events = await history.json();
+    const after = events.reduce((latest, item) => Math.max(latest, item.sequence), 0);
+    const response = await fetch(`${API}/api/tasks/${taskId}/retry`, {method: 'POST'});
+    const task = await response.json();
+    if (!response.ok) throw new Error(task.detail || '无法重新尝试任务');
+    taskFinished = false;
+    lastSequence = after;
+    retryButton.hidden = true;
+    activityList.replaceChildren();
+    setThinking(true);
+    document.querySelector('#report .status-pill').textContent = '正在继续';
+    document.querySelector('#progress-status').textContent = '继续执行';
+    showNotice('正在从失败步骤继续；之前已完成的步骤会沿用结果。');
+    connectEvents(task.id, after);
+  } catch (cause) {
+    showNotice(cause.message || '重新尝试失败，请稍后再试。');
+  } finally {
+    retryButton.disabled = false;
+    retryButton.textContent = '从失败步骤继续';
+  }
+});
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();

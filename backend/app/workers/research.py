@@ -1,12 +1,14 @@
 import json
 from uuid import UUID
 
+from arq import Retry
 from arq.connections import RedisSettings
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from backend.app.application.events import append_task_event
+from backend.app.application.retry import RETRY_DELAYS, is_retryable_error
 from backend.app.config import get_settings
 from backend.app.domain.models import Message, Report, Source, Task
 from backend.app.infrastructure.database import SessionFactory
@@ -42,9 +44,10 @@ async def _search_with_mcp(query: str) -> list[dict]:
 
 async def run_research_task(ctx: dict, task_id: str) -> None:
     task_uuid = UUID(task_id)
+    job_try = ctx.get("job_try", 1)
     async with SessionFactory() as db:
         task = await db.get(Task, task_uuid)
-        if task is None:
+        if task is None or task.status == "succeeded":
             return
         task.status = "running"
         await db.commit()
@@ -77,14 +80,18 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                 if task is None:
                     return
                 task_input = dict(task.input)
+            graph_config = {"configurable": {"thread_id": task_id}}
+            checkpoint = await checkpointer.aget_tuple(graph_config)
             result = await graph.ainvoke(
-                {
+                None
+                if checkpoint
+                else {
                     "task_id": task_id,
                     "idea": task_input["idea"],
                     "target_market": task_input.get("target_market", ""),
                     "retry_count": 0,
                 },
-                config={"configurable": {"thread_id": task_id}},
+                config=graph_config,
             )
         async with SessionFactory() as db:
             task = await db.get(Task, task_uuid)
@@ -114,19 +121,34 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             await append_task_event(db, task, "task_completed", "completed", "研究报告已生成")
     except Exception as exc:
         safe_error = str(exc)[:500]
+        retry = is_retryable_error(exc) and job_try <= len(RETRY_DELAYS)
+        delay = RETRY_DELAYS[job_try - 1] if retry else None
         async with SessionFactory() as db:
             task = await db.get(Task, task_uuid)
             if task is not None:
-                task.status = "failed"
+                task.status = "pending" if retry else "failed"
                 task.error = safe_error
                 await db.commit()
                 await append_task_event(
-                    db, task, "task_failed", "failed", "研究任务失败", {"error": safe_error}
+                    db,
+                    task,
+                    "task_retrying" if retry else "task_failed",
+                    "retry_wait" if retry else "failed",
+                    (
+                        f"遇到暂时故障，{delay} 秒后自动重试"
+                        f"（第 {job_try} 次，共 {len(RETRY_DELAYS)} 次）"
+                    )
+                    if retry
+                    else "研究任务失败",
+                    {"error": safe_error, "attempt": job_try, "delay_seconds": delay},
                 )
+        if retry:
+            raise Retry(defer=delay)
 
 
 class WorkerSettings:
     functions = [run_research_task]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_jobs = 4
+    max_tries = len(RETRY_DELAYS) + 1
     job_timeout = 900

@@ -1,0 +1,84 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from backend.app.api import tasks as task_api
+from backend.app.application.retry import RETRY_DELAYS, is_retryable_error, is_task_stale
+
+
+def test_temporary_network_and_service_errors_can_be_retried():
+    assert is_retryable_error(TimeoutError("timeout"))
+    assert is_retryable_error(ConnectionError("network unavailable"))
+    assert is_retryable_error(SimpleNamespace(status_code=429))
+    assert is_retryable_error(SimpleNamespace(response=SimpleNamespace(status_code=503)))
+
+
+def test_configuration_errors_are_not_retried():
+    assert not is_retryable_error(ValueError("invalid model name"))
+    assert not is_retryable_error(SimpleNamespace(status_code=401))
+
+
+def test_automatic_retries_are_limited_and_wait_longer_each_time():
+    assert RETRY_DELAYS == (5, 20)
+
+
+def test_task_is_interrupted_only_after_twenty_minutes_without_progress():
+    now = datetime.now(UTC)
+    assert not is_task_stale(now - timedelta(minutes=19), now)
+    assert is_task_stale(now - timedelta(minutes=21), now)
+
+
+async def test_manual_retry_requeues_failed_task_once_without_changing_its_id(monkeypatch):
+    task_id = uuid4()
+    task = SimpleNamespace(
+        id=task_id,
+        status="failed",
+        stage="analysis",
+        error="temporary timeout",
+        input={"idea": "small team task app", "target_market": ""},
+        updated_at=datetime.now(UTC),
+    )
+    jobs = []
+
+    class FakeDB:
+        async def scalar(self, statement):
+            return task
+
+        async def commit(self):
+            return None
+
+    class FakeQueue:
+        async def enqueue_job(self, *args, **kwargs):
+            jobs.append((args, kwargs))
+
+        async def aclose(self):
+            return None
+
+    async def create_pool(_settings):
+        return FakeQueue()
+
+    async def append_event(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(task_api, "create_pool", create_pool)
+    monkeypatch.setattr(task_api, "append_task_event", append_event)
+    monkeypatch.setattr(
+        task_api, "get_settings", lambda: SimpleNamespace(redis_url="redis://localhost")
+    )
+
+    response = await task_api.retry_task(task_id, FakeDB())
+
+    assert response.id == task_id
+    assert task.status == "pending"
+    assert task.stage == "queued"
+    assert task.error is None
+    assert task.input["idea"] == "small team task app"
+    assert jobs[0][0] == ("run_research_task", str(task_id))
+    assert jobs[0][1]["_job_id"] == f"{task_id}:manual:1"
+
+    with pytest.raises(HTTPException) as error:
+        await task_api.retry_task(task_id, FakeDB())
+    assert error.value.status_code == 409

@@ -131,3 +131,50 @@ async def test_product_revision_does_not_repeat_search_or_analysis():
     assert len(searches) == 1
     assert sum(message == "正在比较竞品差异" for _, message in stages) == 1
     assert sum(message == "正在形成第一版产品建议" for _, message in stages) == 2
+
+
+async def test_failed_node_can_resume_from_its_start_without_repeating_completed_nodes():
+    model = FakeModel()
+    model.values[Critique] = [Critique(approved=True)]
+    original = model.with_structured_output
+    failed_once = False
+
+    class FailingAnalysis:
+        def __init__(self, runnable):
+            self.runnable = runnable
+
+        async def ainvoke(self, prompt):
+            nonlocal failed_once
+            if self.runnable.schema is CompetitorAnalysis and not failed_once:
+                failed_once = True
+                raise TimeoutError("temporary model timeout")
+            return await self.runnable.ainvoke(prompt)
+
+    def with_one_failure(schema):
+        return FailingAnalysis(original(schema))
+
+    model.with_structured_output = with_one_failure
+    searches = []
+
+    async def search(query):
+        searches.append(query)
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+
+    async def progress(stage, message):
+        pass
+
+    graph = build_research_graph(model, search, progress)
+    config = {"configurable": {"thread_id": "resume-after-analysis-failure"}}
+    initial = {"task_id": "resume", "idea": "小团队任务管理", "retry_count": 0}
+
+    try:
+        await graph.ainvoke(initial, config=config)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("the first analysis attempt should fail")
+
+    result = await graph.ainvoke(None, config=config)
+
+    assert len(searches) == 1
+    assert result["report"]["idea"] == "小团队任务管理"

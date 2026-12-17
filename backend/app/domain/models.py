@@ -47,7 +47,9 @@ class Task(Base):
     input: Mapped[dict] = mapped_column(JSONB, default=dict)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
     session: Mapped[Session] = relationship(back_populates="tasks")
     sources: Mapped[list["Source"]] = relationship(
         back_populates="task", cascade="all, delete-orphan"

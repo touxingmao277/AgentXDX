@@ -24,7 +24,7 @@
 - 由四个 Agent 按 LangGraph 流程协作；审核结果指定需要返工的环节，自动返工最多一次。
 - 通过 WebSocket 推送任务阶段和状态；事件保存在数据库，可按序号补取。
 - 保存会话、消息、任务、来源、报告、摘要、语义记忆和 LangGraph 检查点。
-- 支持上下文窗口预算、历史摘要，以及配置嵌入模型后的 pgvector 语义检索。
+- 支持上下文窗口预算、每个会话一份的持续摘要，以及配置嵌入模型后的 pgvector 语义检索。
 - 在网页查看与复制报告，并导出 Markdown、PDF 和 Word。
 - 提供一个受限 Docker 文本分析执行示例，演示对执行环境施加资源和权限边界。
 
@@ -103,8 +103,23 @@ flowchart TD
 - **任务与事件**：任务记录状态、当前阶段和错误；事件带单调递增序号，便于实时消费和断线补取。
 - **来源与报告**：来源按任务保存，结构化报告和 Markdown 共用同一结果，导出内容保持一致。
 - **上下文窗口**：按预算保留近期消息，为提示词和模型输出预留空间；当前使用近似 token 估算。
-- **历史摘要**：历史过长时生成摘要，保留用户目标、约束、来源编号和待验证问题；原始消息仍保存在数据库。
+- **持续会话摘要**：每个会话只维护一份当前摘要。首次有旧消息退出上下文窗口时创建摘要；后续只把“上一份摘要 + 本次新退出窗口的消息”交给模型，生成新摘要并覆盖原摘要。已经处理过的旧消息不会被反复总结。
+- **原始消息永久保留**：摘要只是帮助模型理解较早对话的补充，不会代替或删除原始聊天记录。最近还在上下文窗口内的消息始终以完整原文提供给模型。
 - **语义记忆**：配置嵌入模型后，将会话内明确的用户信息写入 pgvector，并按会话作用域检索；重要事实仍需回查原始消息或来源。
+
+每次处理普通交流或已有研究追问时，提供给模型的上下文由以下内容组成：
+
+```text
+当前会话摘要
++
+需要时检索到的相关长期记忆
++
+最近几轮完整原始对话
++
+用户当前消息
+```
+
+原始聊天记录负责完整保存，近期消息负责保留细节，持续摘要负责承接已退出窗口的旧对话，语义记忆则在需要时按相关性找回可能有用的信息。如果本轮没有新的消息退出窗口，系统直接复用当前摘要，不额外请求模型生成摘要。
 
 ## Docker 沙箱边界
 
@@ -234,8 +249,9 @@ node --check frontend/main.js
 │   │   │   └── task_cache.py              # Redis 任务状态缓存适配器；目前未接入主任务流程
 │   │   ├── memory/
 │   │   │   ├── __init__.py                # memory Python 包标记
-│   │   │   ├── context.py                 # 估算上下文预算、裁剪近期历史并生成历史摘要
-│   │   │   └── semantic.py                # 提取、写入并按会话检索 pgvector 语义记忆
+│   │   │   ├── context.py                 # 估算上下文预算、裁剪近期历史并组装模型上下文
+│   │   │   ├── semantic.py                # 提取、写入并按会话检索 pgvector 语义记忆
+│   │   │   └── summary.py                 # 每个会话维护一份当前摘要，只增量总结新退出窗口的消息
 │   │   ├── orchestration/
 │   │   │   ├── __init__.py                # orchestration Python 包标记
 │   │   │   └── graph.py                   # 定义 LangGraph 状态、Agent 节点、审核路由和有限返工
@@ -251,7 +267,8 @@ node --check frontend/main.js
 │   │   ├── script.py.mako                 # 新建迁移文件时使用的 Alembic 模板
 │   │   └── versions/
 │   │       ├── 0001_initial.py             # 创建应用初始数据表和索引
-│   │       └── 0002_memory_vector_1024.py  # 将语义记忆向量列迁移为 1024 维
+│   │       ├── 0002_memory_vector_1024.py  # 将语义记忆向量列迁移为 1024 维
+│   │       └── 0003_single_current_summary.py # 每个会话只保留一份当前摘要并建立唯一约束
 │   └── tests/
 │       ├── test_context.py                 # 验证上下文预算、历史裁剪和摘要处理
 │       ├── test_embeddings.py              # 验证嵌入维度配置与语义记忆兼容逻辑
@@ -260,7 +277,8 @@ node --check frontend/main.js
 │       ├── test_report_api.py               # 验证报告查询接口
 │       ├── test_report_export.py            # 验证 Markdown、PDF、DOCX 报告导出
 │       ├── test_research_graph.py            # 验证 LangGraph 研究协作及审核返工流程
-│       └── test_session_deletion.py         # 验证会话删除及关联数据清理
+│       ├── test_session_deletion.py         # 验证会话删除及关联数据清理
+│       └── test_summary.py                  # 验证摘要创建、增量更新和无新消息时复用当前摘要
 └── frontend/
     ├── README.md                           # 前端本地访问说明及直接打开 HTML 的限制
     ├── index.html                          # 工作台页面结构和浏览器加载入口
@@ -274,6 +292,4 @@ node --check frontend/main.js
         └── purify.min.js                    # 清理 Markdown 渲染结果中的不安全 HTML
 ```
 
-## 简历描述参考
-
-> 设计并实现本地多智能体竞品调研助手，使用 LangGraph 编排研究、分析、产品建议与质疑流程，通过 MCP 接入 Tavily 搜索；基于 FastAPI、ARQ、Redis 和 WebSocket 实现后台研究任务及实时进度推送，使用 PostgreSQL/pgvector 持久化会话、证据和语义记忆，并支持报告生成与多格式导出。通过 Docker Compose 提供可重复的本地运行环境，并实现受限容器执行示例。
+`backend/migrations/versions/` 中的文件按编号记录数据库结构变化：`0001_initial.py` 创建最初的数据表和索引；`0002_memory_vector_1024.py` 将语义记忆向量列调整为 1024 维；`0003_single_current_summary.py` 清理同一会话多余的旧摘要，只保留最新一份，并建立唯一约束，确保之后每个会话只能有一份当前摘要。服务启动时会自动应用尚未执行的迁移。

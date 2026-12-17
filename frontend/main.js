@@ -19,6 +19,15 @@ const retryButton = document.querySelector('#retry-task');
 const cancelButton = document.querySelector('#cancel-task');
 const systemStatus = document.querySelector('#system-status');
 const taskHistory = document.querySelector('#task-history');
+const errorLabels = {
+  model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
+  database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
+  task_timeout: '任务超时', unknown_error: '未知错误',
+};
+
+function taskErrorMessage(payload, fallback = '研究失败') {
+  return `${errorLabels[payload.error_code] || fallback}：${payload.error || payload.message || ''}`;
+}
 
 function setThinking(active) {
   document.querySelector('.progress-card').classList.toggle('is-thinking', active);
@@ -338,12 +347,7 @@ async function openSession(session) {
       document.querySelector('#report .status-pill').textContent = '研究失败';
       setAgentStage(items[0].stage, 'failed');
       retryButton.hidden = false;
-      const labels = {
-        model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
-        database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
-        task_timeout: '任务超时', unknown_error: '未知错误',
-      };
-      showNotice(`${labels[items[0].error_code] || '研究未完成'}：${items[0].error || ''}`);
+      showNotice(taskErrorMessage(items[0], '研究未完成'));
       cancelButton.hidden = true;
       return;
     }
@@ -444,12 +448,7 @@ function connectEvents(taskId, afterSequence = lastSequence) {
       setThinking(false);
       setAgentStage(payload.stage, 'failed');
       document.querySelector('#report .status-pill').textContent = '研究失败';
-      const labels = {
-        model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
-        database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
-        task_timeout: '任务超时', unknown_error: '未知错误',
-      };
-      showNotice(`${labels[payload.error_code] || '研究失败'}：${payload.error || payload.message || ''}`);
+      showNotice(taskErrorMessage(payload));
       retryButton.hidden = false;
       cancelButton.hidden = true;
     } else if (event.type === 'task_retrying') {

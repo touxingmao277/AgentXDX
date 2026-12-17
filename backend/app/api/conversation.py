@@ -36,12 +36,16 @@ def _chat_model(timeout: int) -> ChatOpenAI:
     )
 
 
+async def _require_session(session_id: UUID, db: AsyncSession) -> None:
+    if await db.get(ResearchSession, session_id) is None:
+        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+
+
 @router.post("/{session_id}/intent", response_model=MessageIntent)
 async def classify_message(
     session_id: UUID, request: FollowUpRequest, db: AsyncSession = Depends(get_session)
 ) -> MessageIntent:
-    if await db.get(ResearchSession, session_id) is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    await _require_session(session_id, db)
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="消息内容不能为空")
@@ -71,8 +75,7 @@ async def classify_message(
 
 @router.get("/{session_id}/messages")
 async def list_messages(session_id: UUID, db: AsyncSession = Depends(get_session)) -> list[dict]:
-    if await db.get(ResearchSession, session_id) is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    await _require_session(session_id, db)
     result = await db.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at)
     )
@@ -81,8 +84,7 @@ async def list_messages(session_id: UUID, db: AsyncSession = Depends(get_session
 
 @router.get("/{session_id}/memories")
 async def list_memories(session_id: UUID, db: AsyncSession = Depends(get_session)) -> list[dict]:
-    if await db.get(ResearchSession, session_id) is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    await _require_session(session_id, db)
     result = await db.execute(
         select(Memory).where(Memory.session_id == session_id).order_by(Memory.created_at.desc())
     )
@@ -101,8 +103,7 @@ async def list_memories(session_id: UUID, db: AsyncSession = Depends(get_session
 async def follow_up(
     session_id: UUID, request: FollowUpRequest, db: AsyncSession = Depends(get_session)
 ) -> dict:
-    if await db.get(ResearchSession, session_id) is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    await _require_session(session_id, db)
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="追问内容不能为空")

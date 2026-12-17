@@ -25,6 +25,30 @@ def _event_payload(event: TaskEvent) -> dict:
     return {"sequence": event.sequence, "type": event.type, "payload": event.payload}
 
 
+async def _enqueue(task_id: UUID, job_id: str) -> None:
+    queue = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
+    try:
+        await queue.enqueue_job("run_research_task", str(task_id), _job_id=job_id)
+    finally:
+        await queue.aclose()
+
+
+async def _record_queue_failure(db: AsyncSession, task: Task, error: Exception) -> None:
+    failure = classify_task_error(error, "queue")
+    task.status = "failed"
+    task.error = failure.message
+    task.error_code = failure.code
+    await db.commit()
+    await append_task_event(
+        db,
+        task,
+        "task_failed",
+        "failed",
+        task.error,
+        {"error": task.error, "error_code": task.error_code},
+    )
+
+
 class CreateTaskRequest(BaseModel):
     idea: str = Field(min_length=1, max_length=3000)
     target_market: str = Field(default="", max_length=120)
@@ -92,25 +116,9 @@ async def create_task(
     await db.commit()
     await db.refresh(task)
     try:
-        queue = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
-        try:
-            await queue.enqueue_job("run_research_task", str(task.id), _job_id=str(task.id))
-        finally:
-            await queue.aclose()
+        await _enqueue(task.id, str(task.id))
     except Exception as exc:
-        task.status = "failed"
-        failure = classify_task_error(exc, "queue")
-        task.error = failure.message
-        task.error_code = failure.code
-        await db.commit()
-        await append_task_event(
-            db,
-            task,
-            "task_failed",
-            "failed",
-            task.error,
-            {"error": task.error, "error_code": task.error_code},
-        )
+        await _record_queue_failure(db, task, exc)
     return task
 
 
@@ -158,29 +166,9 @@ async def retry_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> 
     await append_task_event(db, task, "task_retry_scheduled", "queued", "已安排从失败步骤继续重试")
 
     try:
-        queue = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
-        try:
-            await queue.enqueue_job(
-                "run_research_task",
-                str(task.id),
-                _job_id=f"{task.id}:manual:{attempt}",
-            )
-        finally:
-            await queue.aclose()
+        await _enqueue(task.id, f"{task.id}:manual:{attempt}")
     except Exception as exc:
-        task.status = "failed"
-        failure = classify_task_error(exc, "queue")
-        task.error = failure.message
-        task.error_code = failure.code
-        await db.commit()
-        await append_task_event(
-            db,
-            task,
-            "task_failed",
-            "failed",
-            task.error,
-            {"error": task.error, "error_code": task.error_code},
-        )
+        await _record_queue_failure(db, task, exc)
         raise HTTPException(status_code=503, detail=task.error) from exc
     return task
 

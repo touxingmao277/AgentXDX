@@ -1,11 +1,8 @@
 """把后台任务异常转成用户能理解的类别和提示。"""
 
-import logging
 from dataclasses import dataclass
 
 from sqlalchemy.exc import SQLAlchemyError
-
-logger = logging.getLogger(__name__)
 
 
 class TaskCancelled(Exception):

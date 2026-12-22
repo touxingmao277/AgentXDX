@@ -11,6 +11,7 @@ from backend.app.agents.schemas import (
     ProductProposal,
     ResearchFindings,
     ResearchReport,
+    evidence_ids,
 )
 from backend.app.application.task_errors import TaskCancelled, TavilySearchError
 
@@ -54,20 +55,21 @@ def _render_markdown(report: ResearchReport) -> str:
         "## 竞品概览",
     ]
     for competitor in report.competitors:
-        refs = " ".join(f"[{source_id}]" for source_id in competitor.source_ids)
         lines.extend(
             [
-                f"### {competitor.name} {refs}",
-                competitor.overview,
-                f"目标用户：{competitor.target_users}",
-                "主要功能：" + ("、".join(competitor.key_features) or "资料不足"),
-                "差异点：" + ("、".join(competitor.differentiators) or "待核实"),
+                f"### {competitor.name}",
+                competitor.overview.markdown(),
+                f"目标用户：{competitor.target_users.markdown()}",
+                "主要功能："
+                + ("、".join(f.markdown() for f in competitor.key_features) or "资料不足"),
+                "差异点："
+                + ("、".join(f.markdown() for f in competitor.differentiators) or "待核实"),
                 "",
             ]
         )
     lines.append("## 竞品比较")
     for row in report.analysis.comparison:
-        lines.append("- " + "；".join(f"{key}：{value}" for key, value in row.items()))
+        lines.append("- " + row.markdown())
     lines.extend(["", "## MVP 建议", f"**目标用户：** {report.product_proposal.target_user}"])
     lines.append(f"**核心场景：** {report.product_proposal.primary_scenario}")
     lines.extend(f"- {feature}" for feature in report.product_proposal.mvp_features)
@@ -89,6 +91,8 @@ def build_research_graph(
     retry_limit: int = 1,
     checkpointer: Any | None = None,
     check_cancelled: Callable[[], Awaitable[bool]] | None = None,
+    observe: Callable[[str, dict], None] | None = None,
+    replay: bool = False,
 ):
     async def research(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
@@ -101,10 +105,14 @@ def build_research_graph(
         if state.get("revision_request"):
             await progress("research", "根据审核意见补充搜索资料")
             query += f" {state['revision_request']}"
-        await progress("research", "正在通过 Tavily 搜索竞品和公开资料")
+        await progress(
+            "research", "正在读取固定资料" if replay else "正在通过 Tavily 搜索竞品和公开资料"
+        )
         try:
             results = await search(query)
         except Exception as exc:
+            if replay:
+                raise
             raise TavilySearchError(str(exc)) from exc
         await progress("research", f"搜索完成，找到 {len(results)} 条资料，正在识别竞品")
         sources = [
@@ -119,19 +127,21 @@ def build_research_graph(
         structured = model.with_structured_output(ResearchFindings)
         prompt = (
             "你是竞品研究员。只根据给定搜索资料识别最多三款竞品。不得补造事实；"
-            "每个竞品的事实必须填入 source_ids。资料不足请列入 evidence_gaps。\n"
+            "概览、目标用户、每个功能和差异点各用一条独立的 text 陈述，分别填入自己的 "
+            "source_ids，不能只给竞品整体引用。资料不足请列入 evidence_gaps。\n"
             f"产品想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
             f"搜索资料：{sources}"
         )
         findings = await structured.ainvoke(prompt)
         await progress("research", f"已整理 {len(findings.competitors)} 款候选竞品及来源")
-        valid_ids = {source["id"] for source in sources}
+        valid_ids = evidence_ids(sources)
         for competitor in findings.competitors:
-            competitor.source_ids = [
-                source_id for source_id in competitor.source_ids if source_id in valid_ids
-            ]
-            if not competitor.source_ids:
-                findings.evidence_gaps.append(f"{competitor.name} 缺少可核对的来源，相关描述待验证")
+            for fact in competitor.facts():
+                fact.source_ids = [key for key in fact.source_ids if key in valid_ids]
+            refs = competitor.source_ids + [s for f in competitor.facts() for s in f.source_ids]
+            competitor.source_ids = list(dict.fromkeys(s for s in refs if s in valid_ids))
+            if any(not f.source_ids for f in competitor.facts()):
+                findings.evidence_gaps.append(f"{competitor.name} 部分事实缺少可核对的来源")
         return {"sources": sources, "findings": _json(findings)}
 
     async def analyze(state: ResearchState) -> dict[str, Any]:
@@ -139,7 +149,8 @@ def build_research_graph(
         await progress("analysis", "正在比较竞品差异")
         structured = model.with_structured_output(CompetitorAnalysis)
         result = await structured.ainvoke(
-            "你是产品分析师。区分来源事实与分析判断；只使用竞品与来源编号，证据不足列入缺口。\n"
+            "你是产品分析师。comparison 中每项写一条包含竞品名的比较事实 text 和对应 "
+            "source_ids。分析判断放在 market_patterns 和 opportunities，证据不足列入缺口。\n"
             f"想法：{state['idea']}\n"
             f"竞品：{state.get('findings', {})}\n"
             f"研究重点：{state.get('research_focus', '')}\n"
@@ -147,6 +158,9 @@ def build_research_graph(
             f"\n审核意见：{state.get('revision_request', '')}"
         )
         await progress("analysis", "竞品对比已整理，正在交给产品 Agent")
+        valid_ids = evidence_ids(state.get("sources", []))
+        for fact in result.comparison:
+            fact.source_ids = [key for key in fact.source_ids if key in valid_ids]
         return {"analysis": _json(result)}
 
     async def propose(state: ResearchState) -> dict[str, Any]:
@@ -169,7 +183,7 @@ def build_research_graph(
         await progress("critique", "正在检查来源与未验证假设")
         structured = model.with_structured_output(Critique)
         result = await structured.ainvoke(
-            "你是严格的证据审查者。核对所有竞品事实是否有来源编号，列出未经支持的断言、"
+            "你是严格的证据审查者。逐条核对竞品及比较事实的来源编号与对应摘录，列出未经支持的断言、"
             "冲突和资料缺口。只有发现会影响核心结论、且能具体修复的问题才建议返工；"
             "尚需访谈验证的假设或无法解决的资料缺口直接列出，不应触发返工。"
             "revision_target 只能是 none、research、analysis、product；"
@@ -179,6 +193,8 @@ def build_research_graph(
             f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}"
         )
         await progress("critique", "来源检查完成，正在判断是否需要补充资料")
+        if observe:
+            observe("critique", _json(result))
         return {"critique": _json(result)}
 
     def route_after_critique(state: ResearchState) -> str:
@@ -197,6 +213,8 @@ def build_research_graph(
     async def revise(state: ResearchState) -> dict[str, Any]:
         target = state.get("critique", {}).get("revision_target", "none")
         request = state.get("critique", {}).get("revision_request", "")
+        if observe:
+            observe("revise", {"target": target, "reason": request})
         await progress(target, f"审核发现需要修正：{request[:160]}")
         return {
             "retry_count": state.get("retry_count", 0) + 1,

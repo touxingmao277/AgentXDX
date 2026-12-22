@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from uuid import UUID
 
 from arq import Retry
@@ -26,12 +27,12 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
-async def _search_with_mcp(query: str) -> list[dict]:
+async def _search_with_mcp(query: str, url: str | None = None) -> list[dict]:
     client = MultiServerMCPClient(
         {
             "research": {
                 "transport": "streamable_http",
-                "url": settings.mcp_server_url,
+                "url": url or settings.mcp_server_url,
             }
         }
     )
@@ -51,13 +52,27 @@ async def _search_with_mcp(query: str) -> list[dict]:
     raise RuntimeError("MCP 搜索返回了无法识别的结果")
 
 
+@asynccontextmanager
+async def _checkpoint_store(evaluation):
+    # 评测在自己的进程中执行，检查点仅供同一题自动重试，绝不写入用户检查点。
+    if evaluation is not None:
+        yield evaluation.checkpointer
+        return
+    url = settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    async with AsyncPostgresSaver.from_conn_string(url) as saver:
+        await saver.setup()
+        yield saver
+
+
 async def run_research_task(ctx: dict, task_id: str) -> None:
+    evaluation = ctx.get("evaluation")
+    sessions = ctx.get("sessions", SessionFactory)
     task_uuid = UUID(task_id)
     job_try = ctx.get("job_try", 1)
     started_at = time.monotonic()
     stage_started_at = started_at
     current_stage = "config"
-    async with SessionFactory() as db:
+    async with sessions() as db:
         task = await db.scalar(select(Task).where(Task.id == task_uuid).with_for_update())
         if task is None or task.status in {"succeeded", "cancelled"}:
             return
@@ -79,6 +94,8 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             )
             stage_started_at = time.monotonic()
         current_stage = stage
+        if evaluation is not None:
+            evaluation.stage(stage)
         logger.info(
             "研究步骤推进 task_id=%s session_id=%s stage=%s message=%s",
             task_uuid,
@@ -88,13 +105,13 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
         )
         if await check_cancelled():
             raise TaskCancelled("研究任务已取消")
-        async with SessionFactory() as event_db:
+        async with sessions() as event_db:
             event_task = await event_db.get(Task, task_uuid)
             if event_task is not None:
                 await append_task_event(event_db, event_task, "stage_started", stage, message)
 
     async def check_cancelled() -> bool:
-        async with SessionFactory() as check_db:
+        async with sessions() as check_db:
             current = await check_db.get(Task, task_uuid)
             return current is None or current.status == "cancelled"
 
@@ -107,18 +124,19 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             model=settings.openai_model,
             temperature=0,
             timeout=90,
+            **({"callbacks": [evaluation], "max_retries": 0} if evaluation else {}),
         )
-        checkpoint_url = settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
-        async with AsyncPostgresSaver.from_conn_string(checkpoint_url) as checkpointer:
-            await checkpointer.setup()
+        async with _checkpoint_store(evaluation) as checkpointer:
             graph = build_research_graph(
                 model,
-                _search_with_mcp,
+                evaluation.search if evaluation else _search_with_mcp,
                 progress,
                 checkpointer=checkpointer,
                 check_cancelled=check_cancelled,
+                observe=evaluation.observe if evaluation else None,
+                replay=bool(evaluation and evaluation.replay),
             )
-            async with SessionFactory() as db:
+            async with sessions() as db:
                 task = await db.get(Task, task_uuid)
                 if task is None:
                     return
@@ -137,7 +155,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                 },
                 config=graph_config,
             )
-        async with SessionFactory() as db:
+        async with sessions() as db:
             task = await db.scalar(select(Task).where(Task.id == task_uuid).with_for_update())
             if task is None or task.status == "cancelled":
                 return
@@ -176,8 +194,11 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                 int((time.monotonic() - started_at) * 1000),
             )
     except Exception as exc:
+        if evaluation:
+            evaluation.stage("error")
+            evaluation.errors.append(type(exc).__name__)
         if isinstance(exc, TaskCancelled):
-            async with SessionFactory() as db:
+            async with sessions() as db:
                 task = await db.get(Task, task_uuid)
                 if task is not None and task.status != "cancelled":
                     task.status = "cancelled"
@@ -204,7 +225,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
         failure = classify_task_error(exc, current_stage)
         retry = is_retryable_error(exc) and job_try <= len(RETRY_DELAYS)
         delay = RETRY_DELAYS[job_try - 1] if retry else None
-        async with SessionFactory() as db:
+        async with sessions() as db:
             task = await db.get(Task, task_uuid)
             if task is not None and task.status != "cancelled":
                 task.status = "pending" if retry else "failed"

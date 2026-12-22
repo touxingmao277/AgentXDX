@@ -1,0 +1,27 @@
+{
+  "qwen-plus": {
+    "currency": "CNY",
+    "input_per_million": 0.8,
+    "cached_input_per_million": 0.16,
+    "output_per_million": 2,
+    "tiers": [
+      {
+        "above_input_tokens": 128000,
+        "input_per_million": 2.4,
+        "cached_input_per_million": 0.48,
+        "output_per_million": 20
+      },
+      {
+        "above_input_tokens": 256000,
+        "input_per_million": 4.8,
+        "cached_input_per_million": 0.96,
+        "output_per_million": 48
+      }
+    ]
+  },
+  "qwen3.7-text-embedding-flash": {
+    "input_per_million": 0.125,
+    "output_per_million": 0,
+    "currency": "CNY"
+  }
+}

@@ -1,0 +1,295 @@
+"""所有模型及搜索均用本地替身。真实队列测试仅在指定独立测试库时运行。"""
+
+import asyncio
+import os
+from collections import Counter
+from contextlib import asynccontextmanager
+
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
+from sqlalchemy import text
+
+from backend.app.agents.schemas import Competitor, Fact, evidence_ids
+from backend.app.workers import research
+from evals import metrics, runner, storage
+from evals.execution import NoFixture, Trace
+from evals.report import render
+
+
+@pytest.fixture
+def local_files(monkeypatch, tmp_path):
+    monkeypatch.setattr(storage, "RESULTS", tmp_path / "results")
+    monkeypatch.setattr(storage, "BASELINES", tmp_path / "baselines")
+    monkeypatch.setattr(runner, "FIXTURES", tmp_path / "fixtures")
+    monkeypatch.setattr(research.settings, "openai_model", "example-model")
+    monkeypatch.setattr(research.settings, "openai_api_key", "fake")
+    monkeypatch.setattr(research.settings, "openai_base_url", "http://127.0.0.1:1/v1")
+
+
+def test_dataset_fixed_and_balanced():
+    cases = storage.dataset()
+    assert list(cases) == [f"case_{i:03d}" for i in range(1, 31)]
+    assert Counter(r["difficulty"] for r in cases.values()) == dict(easy=10, medium=10, hard=10)
+    assert list(Counter(r["industry"] for r in cases.values()).values()) == [5] * 6
+    assert all(r["review"] and r["idea"] and r["research_focus"] for r in cases.values())
+
+
+def test_citations_need_valid_evidence_and_legacy_refs_are_not_inherited():
+    assert evidence_ids(
+        [
+            {"id": "S1", "url": "https://example.org", "snippet": "ok"},
+            {"id": "S2", "url": "https://example.org", "snippet": " "},
+            {"id": "S3", "url": "", "snippet": "missing url"},
+        ]
+    ) == {"S1"}
+    legacy = Competitor(name="X", overview="介绍", target_users="用户", source_ids=["S1"])
+    assert all(not fact.source_ids for fact in legacy.facts())
+    assert "[S1]" in Fact(text="功能", source_ids=["S1"]).markdown()
+
+
+async def test_missing_supplement_never_falls_back_to_live():
+    trace = Trace({"first": {"results": []}}, "no-network", None)
+    assert await trace.search("first") == []
+    trace.observe("revise", {"target": "research"})
+    with pytest.raises(NoFixture):
+        await trace.search("second")
+
+
+def test_incomplete_usage_not_zero():
+    used = metrics.usage(
+        [{"input": 10, "output": 3, "cost": 1}, {"input": 20, "output": None, "cost": None}]
+    )
+    assert used["tokens"] is used["cost"] is None
+    assert used["known_cost"] == 1 and used["priced_calls"] == 1
+    assert metrics.summarize([])["revision"] is None
+    assert runner.price_for("not-a-model") is None
+
+
+@pytest.mark.parametrize(
+    "tokens,standard,cached,output",
+    [
+        (128000, 0.8, 0.16, 2),
+        (128001, 2.4, 0.48, 20),
+        (256000, 2.4, 0.48, 20),
+        (256001, 4.8, 0.96, 48),
+    ],
+)
+def test_qwen_per_request_price(tokens, standard, cached, output):
+    trace = Trace({}, None, runner.price_for("qwen-plus"))
+    msg = AIMessage(
+        content="",
+        usage_metadata={
+            "input_tokens": tokens,
+            "output_tokens": 100,
+            "total_tokens": tokens + 100,
+            "input_token_details": {"cache_read": 1000},
+        },
+    )
+    trace.on_chat_model_start({}, [], run_id="request")
+    trace.on_llm_end(LLMResult(generations=[[ChatGeneration(message=msg)]]), run_id="request")
+    call = trace.calls["request"]
+    assert call["cached_input"] == 1000
+    assert call["cost"] == pytest.approx(
+        ((tokens - 1000) * standard + 1000 * cached + 100 * output) / 1_000_000
+    )
+
+
+def test_invalid_arguments_and_partial_baseline(local_files):
+    with pytest.raises(ValueError):
+        storage.promote({"complete": False})
+    for argv in (
+        ["--mode", "live", "--cases", "case_999"],
+        ["--mode", "replay", "--limit", "1"],
+        ["--mode", "live", "--limit", "1", "--cases", "case_001"],
+        ["--resume", "invalid", "--limit", "2"],
+    ):
+        with pytest.raises(SystemExit):
+            runner.main(argv)
+
+
+def fake_row(case):
+    return metrics.grade(
+        {
+            "id": case["id"],
+            "idea": case["idea"],
+            "error": None,
+            "calls": [{"agent": "analysis", "input": 10, "output": 5, "cost": 0.01}],
+            "stages": [],
+            "reviews": [{"approved": True}],
+            "revisions": [],
+            "errors": [],
+            "seconds": 1,
+            "retries": 0,
+            "searches": {"first": {"results": []}},
+            "report": {
+                "idea": case["idea"],
+                "target_market": "中国",
+                "researched_at": "now",
+                "competitors": [],
+                "limitations": ["资料不足"],
+                "sources": [],
+                "analysis": {},
+                "critique": {"approved": True},
+                "product_proposal": {
+                    "target_user": "用户",
+                    "primary_scenario": "场景",
+                    "mvp_features": ["待验证功能"],
+                },
+            },
+        }
+    )
+
+
+async def test_batch_resume_baselines_replay_and_compare(local_files, monkeypatch):
+    seen = []
+
+    @asynccontextmanager
+    async def offline():
+        yield None
+
+    async def simulate(env, case, fixed, url, price):
+        seen.append(case["id"])
+        if len(seen) == 3:
+            raise InterruptedError()
+        row = fake_row(case)
+        if case["id"] == "case_002":
+            row.update(ok=False, error="task_timeout")
+        return row
+
+    monkeypatch.setattr(runner, "environment", offline)
+    monkeypatch.setattr(runner, "execute", simulate)
+    parse = runner.parser().parse_args
+    with pytest.raises(InterruptedError):
+        await runner.start(parse(["--mode", "live"]))
+    run_id = next(storage.RESULTS.iterdir()).name
+    first = storage.load_run(run_id)
+    assert len(first["rows"]) == 2 and not first["complete"]
+    assert await runner.start(parse(["--resume", run_id])) == 1
+    live = storage.load_run(run_id)
+    assert seen.count("case_001") == seen.count("case_002") == 1
+    assert len(live["rows"]) == 30 and live["summary"]["successes"] == 29
+    assert live["summary"]["coverage"] is None
+    assert runner.main(["--baseline", run_id]) == 0
+    assert storage.baseline(live)["id"] == run_id
+    await runner.start(parse(["--mode", "replay", "--cases", "case_001"]))
+    replay = storage.load_run(next(p.name for p in storage.RESULTS.iterdir() if p.name != run_id))
+    assert replay["fixtures"] == run_id and storage.baseline(replay) is None
+    with pytest.raises(ValueError):
+        render(replay, live)
+    with pytest.raises(ValueError):
+        storage.promote(replay)
+    assert runner.main(["--compare", run_id, run_id]) == 0
+    assert runner.main(["--list"]) == 0
+    stored = runner.FIXTURES / f"{run_id}.json"
+    altered = storage.read(stored)
+    altered["items"].pop("case_001")
+    storage.save(stored, altered)
+    with pytest.raises(ValueError, match="修改"):
+        runner.read_fixtures(run_id, ["case_001"])
+
+
+@pytest.mark.skipif(
+    os.getenv("AGENTD_EVAL_INTEGRATION") != "1", reason="需要独立 PostgreSQL 与 Redis"
+)
+async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
+    seen = []
+    prompts = []
+
+    async def fake_search(query, url):
+        seen.append(query)
+        return [{"title": "A", "url": "https://example.org", "snippet": "证据"}]
+
+    async def fake_generate(self, messages, **kwargs):
+        prompt = messages[-1].content
+        prompts.append(prompt)
+        if "你是竞品研究员" in prompt:
+            parsed = {
+                "competitors": [
+                    {
+                        "name": "A",
+                        "overview": {"text": "介绍", "source_ids": ["S1"]},
+                        "target_users": {"text": "用户", "source_ids": ["S9"]},
+                    }
+                ]
+            }
+        elif "你是产品分析师" in prompt:
+            parsed = {"comparison": [{"text": "A 具备功能", "source_ids": ["S1"]}]}
+        elif "你是产品经理" in prompt:
+            parsed = {"target_user": "团队", "primary_scenario": "会议", "mvp_features": ["转写"]}
+        else:
+            parsed = {
+                "approved": False,
+                "revision_request": "补充证据",
+                "revision_target": "research",
+            }
+        msg = AIMessage(
+            content="",
+            additional_kwargs={"parsed": parsed},
+            usage_metadata={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
+        )
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    monkeypatch.setattr(research, "_search_with_mcp", fake_search)
+    monkeypatch.setattr(research.ChatOpenAI, "_agenerate", fake_generate)
+    case = storage.dataset()["case_001"]
+    async with runner.environment() as env:
+        async with env[0]() as db:
+            original = await db.scalar(text("select count(*) from public.sessions"))
+        flat_price = {"input_per_million": 1, "output_per_million": 4, "currency": "CNY"}
+        row = await runner.execute(env, case, None, "local", flat_price)
+        assert row["ok"], row
+        assert set(row["searches"]) == {"first", "revision"}
+        assert row["tokens"] == 880
+        assert row["cost"] == pytest.approx(8 * 140 / 1_000_000)
+        assert row["coverage"] == pytest.approx(2 / 3)
+        assert row["revisions"] == [{"target": "research", "reason": "补充证据"}]
+        assert not any("飞书妙记" in prompt for prompt in prompts)
+        replay, missing = await asyncio.gather(
+            runner.execute(env, case, row["searches"], "no-network", None),
+            runner.execute(env, case, {"first": row["searches"]["first"]}, "no-network", None),
+        )
+        assert not missing["ok"] and missing["error"] == "missing_revision_fixture"
+        assert missing["tokens"] == 440
+        assert replay["ok"] and replay["tokens"] == 880 and replay["cost"] is None
+        assert metrics.summarize([row, replay])["revision"] == 1
+        assert len(seen) == 2
+        attempts = 0
+
+        async def temporary_failure(self, messages, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 2:
+                raise TimeoutError()
+            return await fake_generate(self, messages, **kwargs)
+
+        monkeypatch.setattr(research, "RETRY_DELAYS", (0.1,))
+        monkeypatch.setattr(research.ChatOpenAI, "_agenerate", temporary_failure)
+        retried = await runner.execute(env, case, row["searches"], "no-network", None)
+        assert retried["ok"] and retried["retries"] == 1
+        assert retried["call_count"] == 9
+        assert retried["tokens"] is None
+        assert len(retried["revisions"]) == 1
+        async with env[0]() as db:
+            assert await db.scalar(text("select count(*) from public.sessions")) == original
+
+    # 完整 30 题走真实队列，模型与搜索仍全部由本地替身提供。
+    monkeypatch.setattr(research.ChatOpenAI, "_agenerate", fake_generate)
+    parse = runner.parser().parse_args
+    seen.clear()
+    for mode in ("live", "replay"):
+        assert await runner.start(parse(["--mode", mode, "--concurrency", "4"])) == 0
+        runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
+        full = next(run for run in runs if run["mode"] == mode)
+        assert full["complete"] and full["summary"]["successes"] == 30
+        assert full["summary"]["tokens"] == 30 * 880
+        assert full["summary"]["coverage"] == pytest.approx(2 / 3)
+        assert len(seen) == 60
+        storage.promote(full)
+    assert await runner.start(parse(["--mode", "replay", "--cases", "case_002"])) == 0
+    runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
+    partial = next(run for run in runs if not run["complete"])
+    assert partial["baseline"] == full["id"]
+    doc = (storage.run_dir(partial["id"]) / "report.md").read_text(encoding="utf8")
+    assert "case_002" in doc and "case_001" not in doc and full["id"] in doc
+    assert len(seen) == 60

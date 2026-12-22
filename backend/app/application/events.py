@@ -46,6 +46,9 @@ async def append_task_event(
         "message": message,
         "payload": payload,
     }
+    # 独立评测保留数据库事件，不向业务 WebSocket 发布。
+    if not db.info.get("publish_events", True):
+        return envelope
     # 先持久化再发布；发布失败时 WebSocket 重连可从 PostgreSQL 补取。
     try:
         await redis_client.publish(

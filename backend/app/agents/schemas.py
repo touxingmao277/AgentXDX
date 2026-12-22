@@ -1,15 +1,52 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+
+class Fact(BaseModel):
+    """一条可核查的陈述。旧版字符串没有独立证据，不能套用整款竞品的引用。"""
+
+    text: str = Field(min_length=1)
+    source_ids: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy(cls, value):
+        if isinstance(value, str):
+            return {"text": value}
+        if isinstance(value, dict) and "text" not in value and "source_ids" not in value:
+            return {"text": "；".join(f"{k}：{v}" for k, v in value.items())}
+        return value
+
+    def markdown(self) -> str:
+        refs = " ".join(f"[{key}]" for key in self.source_ids)
+        return f"{self.text} {refs or '（缺少来源）'}"
+
+
+def evidence_ids(sources: list[dict[str, str]]) -> set[str]:
+    """只认可有网页地址且保存了摘录的来源，语义是否相符仍需人工复核。"""
+    valid = set()
+    for item in sources:
+        try:
+            url = urlsplit(item.get("url", ""))
+        except ValueError:
+            continue
+        if url.scheme in {"http", "https"} and url.hostname and item.get("snippet", "").strip():
+            valid.add(item["id"])
+    return valid
 
 
 class Competitor(BaseModel):
     name: str
-    overview: str
-    target_users: str
-    key_features: list[str] = Field(default_factory=list)
-    differentiators: list[str] = Field(default_factory=list)
+    overview: Fact
+    target_users: Fact
+    key_features: list[Fact] = Field(default_factory=list)
+    differentiators: list[Fact] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)
+
+    def facts(self) -> list[Fact]:
+        return [self.overview, self.target_users, *self.key_features, *self.differentiators]
 
 
 class ResearchFindings(BaseModel):
@@ -18,7 +55,7 @@ class ResearchFindings(BaseModel):
 
 
 class CompetitorAnalysis(BaseModel):
-    comparison: list[dict[str, str]] = Field(default_factory=list)
+    comparison: list[Fact] = Field(default_factory=list)
     market_patterns: list[str] = Field(default_factory=list)
     opportunities: list[str] = Field(default_factory=list)
     evidence_gaps: list[str] = Field(default_factory=list)

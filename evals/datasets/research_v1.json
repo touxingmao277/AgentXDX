@@ -1,0 +1,272 @@
+[
+  {
+    "id": "case_001",
+    "industry": "企业服务",
+    "difficulty": "easy",
+    "idea": "我想给小团队做一个会议助手，上传周会录音就能拿到纪要和待办清单。",
+    "target_market": "中国大陆",
+    "research_focus": "中文转写、发言人区分、待办提取",
+    "review": "是否区分转写原文、会议摘要与带负责人的行动项？[飞书妙记](https://www.feishu.cn/product/minutes)"
+  },
+  {
+    "id": "case_002",
+    "industry": "企业服务",
+    "difficulty": "easy",
+    "idea": "我想做一个给小公司员工用的报销工具，拍发票就能填报销单，财务能发现重复提交。",
+    "target_market": "中国大陆",
+    "research_focus": "发票识别、重复报销提醒、审批进度",
+    "review": "是否区分发票查重与发票验真？[易快报](https://www.ekuaibao.com/help/ekuaibao1/chapter10/section10-3.html)"
+  },
+  {
+    "id": "case_003",
+    "industry": "企业服务",
+    "difficulty": "medium",
+    "idea": "我想给小型制造厂做采购比价助手，把多家供应商的报价整理到一起，选定后直接生成采购单。",
+    "target_market": "中国大陆",
+    "research_focus": "同一物料的含税价、交期与最小起订量比较，报价转订单",
+    "review": "是否说明哪些条件能自动比较、哪些要人工核对？[Odoo 采购](https://www.odoo.com/zh_CN/app/purchase-features)"
+  },
+  {
+    "id": "case_004",
+    "industry": "企业服务",
+    "difficulty": "medium",
+    "idea": "我想给订阅制软件公司做 AI 客服，机器人答不出问题时，让人工客服接手，用户不用重新描述问题。",
+    "target_market": "英语市场",
+    "research_focus": "知识库答疑、转人工触发条件、对话记录交接",
+    "review": "是否区分提供联系入口与真正传递会话上下文？[Intercom Fin](https://www.intercom.com/fin)"
+  },
+  {
+    "id": "case_005",
+    "industry": "企业服务",
+    "difficulty": "hard",
+    "idea": "我想给设备维修公司做离线工单应用。师傅在地下机房没网时也能填维修记录，回到地面再同步。",
+    "target_market": "北美",
+    "research_focus": "离线查看与编辑、照片补传、后台和现场同时改工单时的冲突处理",
+    "review": "是否分别核实离线读写和冲突处理？仅有离线入口能否证明全部功能可用？[Dynamics 365 Field Service](https://learn.microsoft.com/en-us/dynamics365/field-service/mobile-power-app-system-offline)"
+  },
+  {
+    "id": "case_006",
+    "industry": "教育学习",
+    "difficulty": "easy",
+    "idea": "我想给准备出国旅行的成年人做英语口语陪练，让用户练习点餐、问路和酒店入住。",
+    "target_market": "中国大陆",
+    "research_focus": "情景对话、语音输入、练习后纠错",
+    "review": "是否区分自由对话、跟读和发音反馈？[Duolingo Max](https://blog.duolingo.com/duolingo-max/)"
+  },
+  {
+    "id": "case_007",
+    "industry": "教育学习",
+    "difficulty": "easy",
+    "idea": "我想做一款给大学生背单词的卡片应用，根据记忆情况每天安排复习。",
+    "target_market": "中国大陆",
+    "research_focus": "自建词卡、间隔复习、学习进度",
+    "review": "是否说明用户反馈如何影响复习安排，避免虚构具体算法？[Anki](https://apps.ankiweb.net/)"
+  },
+  {
+    "id": "case_008",
+    "industry": "教育学习",
+    "difficulty": "medium",
+    "idea": "我想让中学老师上传一份 PDF 讲义，自动生成随堂小测，老师检查修改后再发给学生。",
+    "target_market": "英语市场",
+    "research_focus": "讲义出题、答案编辑、学生作答与错题统计",
+    "review": "是否覆盖教师审核和发放环节，区分生成题目与组织测验？[Kahoot!](https://kahoot.com/ai-tools/)"
+  },
+  {
+    "id": "case_009",
+    "industry": "教育学习",
+    "difficulty": "hard",
+    "idea": "我想给大学写作课做匿名互评工具。每人评三篇作文，有人缺交或漏评时，老师还可以重新分配。",
+    "target_market": "英语市场",
+    "research_focus": "匿名范围、分配规则、漏评补分配、教师调整评分",
+    "review": "有无证据说明谁能看到作者和评阅者身份？漏评处理是自动还是手动？[Moodle Workshop](https://docs.moodle.org/en/Workshop_activity)"
+  },
+  {
+    "id": "case_010",
+    "industry": "教育学习",
+    "difficulty": "hard",
+    "idea": "我想让网络不稳定地区的学校用一台本地电脑给平板分发课程，学生断网也能做题，老师能汇总进度。",
+    "target_market": "面向低带宽地区的国际市场",
+    "research_focus": "无互联网时的局域网访问、设备独立离线使用、恢复连接后的进度同步",
+    "review": "是否区分无外网、无局域网和单机离线三种情形？[Kolibri](https://learningequality.org/kolibri/)"
+  },
+  {
+    "id": "case_011",
+    "industry": "电商零售",
+    "difficulty": "easy",
+    "idea": "我想帮小网店店主把手机拍的商品照批量处理成背景和尺寸统一的主图。",
+    "target_market": "全球英语市场",
+    "research_focus": "自动抠图、统一背景、批量调整尺寸与导出",
+    "review": "是否核实批量处理能力及套餐限制？[Photoroom](https://www.photoroom.com/tools/background-remover)"
+  },
+  {
+    "id": "case_012",
+    "industry": "电商零售",
+    "difficulty": "medium",
+    "idea": "我想给小众服装品牌做预售工具，顾客先付订金，商品到货后再付尾款。",
+    "target_market": "美国",
+    "research_focus": "部分付款、尾款收取方式、延期发货通知",
+    "review": "是否区分平台原生能力、第三方插件和支付渠道限制？[Shopify 预售](https://help.shopify.com/en/manual/products/purchase-options/pre-orders)"
+  },
+  {
+    "id": "case_013",
+    "industry": "电商零售",
+    "difficulty": "medium",
+    "idea": "我想给有多家门店的零售商做线上下单、到店自提服务，让顾客下单前知道哪家店有货。",
+    "target_market": "北美",
+    "research_focus": "门店库存可见性、自提点选择、备货通知、取货核销",
+    "review": "是否区分门店现货与从其他地点调货后才能取货？[Shopify 到店自提](https://help.shopify.com/en/manual/fulfillment/setup/delivery-methods/pickup-in-store)"
+  },
+  {
+    "id": "case_014",
+    "industry": "电商零售",
+    "difficulty": "hard",
+    "idea": "我想给跨境服装独立站做自助换货工具。顾客换尺码时能先锁定库存，没货时再选退款或购物金。",
+    "target_market": "面向美国消费者的跨境独立站",
+    "research_focus": "换货库存预留时点、退件物流、缺货后的退款与购物金选择",
+    "review": "是否有证据支持提前锁定库存？能否区分国内退件与跨境退件能力？[Loop](https://www.loopreturns.com/)"
+  },
+  {
+    "id": "case_015",
+    "industry": "电商零售",
+    "difficulty": "hard",
+    "idea": "我想给连锁烘焙店做原料批次管理工具，优先领用快到期的原料，门店调拨后仍能追溯来源。",
+    "target_market": "中国大陆",
+    "research_focus": "保质期预警、按到期日领料、跨店调拨后的批次追踪",
+    "review": "是否区分先入先出与先到期先出？是否有跨店追踪的证据？[Odoo 库存策略](https://www.odoo.com/documentation/master/applications/inventory_and_mrp/inventory/shipping_receiving/removal_strategies/fefo.html)"
+  },
+  {
+    "id": "case_016",
+    "industry": "开发工具",
+    "difficulty": "easy",
+    "idea": "我想给刚学后端的学生做一个图形化 API 调试工具，能保存请求并在本地和测试环境之间切换。",
+    "target_market": "中国大陆",
+    "research_focus": "HTTP 请求构建、请求集合、环境变量切换",
+    "review": "能否比较新手完成首次请求的实际步骤与门槛？[Postman](https://www.postman.com/product/api-client/)"
+  },
+  {
+    "id": "case_017",
+    "industry": "开发工具",
+    "difficulty": "easy",
+    "idea": "我想给个人站长做一个网站可用性监控工具，网站打不开时发出提醒，恢复后再次通知。",
+    "target_market": "全球英语市场",
+    "research_focus": "检测频率、异常与恢复通知、可用性历史",
+    "review": "检测频率、告警渠道是否注明适用套餐？[UptimeRobot](https://uptimerobot.com/)"
+  },
+  {
+    "id": "case_018",
+    "industry": "开发工具",
+    "difficulty": "medium",
+    "idea": "我想给小型 Python 团队做 AI 代码审查助手，在拉取请求中指出具体问题，开发者推送修改后只审查变更。",
+    "target_market": "全球英语市场",
+    "research_focus": "行级评论、仓库规则、追加提交后的增量审查",
+    "review": "是否区分自动重新审查与仅检查新增变更？[CodeRabbit](https://www.coderabbit.ai/)"
+  },
+  {
+    "id": "case_019",
+    "industry": "开发工具",
+    "difficulty": "medium",
+    "idea": "我想让小型 SaaS 团队先给一小部分用户开放新功能，发现问题就立即关闭。",
+    "target_market": "全球英语市场",
+    "research_focus": "按比例开放、同一用户稳定分组、无需重新部署即可关闭",
+    "review": "是否说明用户分组依据及功能开关与代码回滚的区别？[Unleash](https://docs.getunleash.io/reference/activation-strategies)"
+  },
+  {
+    "id": "case_020",
+    "industry": "开发工具",
+    "difficulty": "hard",
+    "idea": "我想给使用 Protobuf 的多团队项目做接口兼容性检查，在合并代码前发现可能影响旧客户端的改动。",
+    "target_market": "全球英语市场",
+    "research_focus": "对比历史版本、区分二进制与 JSON 兼容性、接入持续集成",
+    "review": "能否给出有资料支持的变更示例？是否把通用代码检查误当成协议兼容性检查？[Buf](https://buf.build/docs/breaking/)"
+  },
+  {
+    "id": "case_021",
+    "industry": "个人效率",
+    "difficulty": "easy",
+    "idea": "我想做一个给上班族用的待办清单，把每天要做的事和每周重复的任务放进同一张日历。",
+    "target_market": "中国大陆",
+    "research_focus": "快速添加、重复提醒、日历视图",
+    "review": "是否区分应用内日历和外部日历同步？[滴答清单](https://www.dida365.com/)"
+  },
+  {
+    "id": "case_022",
+    "industry": "个人效率",
+    "difficulty": "easy",
+    "idea": "我想做一个跨设备灵感收集箱，让用户在手机上记文字、存图片，回到电脑上快速找回。",
+    "target_market": "中国大陆",
+    "research_focus": "图文收集、标签整理、多设备同步与搜索",
+    "review": "是否区分按标题检索、正文检索和图片文字识别？[印象笔记](https://www.yinxiang.com/)"
+  },
+  {
+    "id": "case_023",
+    "industry": "个人效率",
+    "difficulty": "medium",
+    "idea": "我想给研究生做 PDF 阅读笔记工具，把高亮和批注按论文整理，写作时可以回到原文。",
+    "target_market": "全球英语市场",
+    "research_focus": "文字与图表摘录、批注导出、原文定位",
+    "review": "导出后是否保留页码或可回到原文的链接？[Readwise Reader](https://docs.readwise.io/reader/docs/faqs/pdfs)"
+  },
+  {
+    "id": "case_024",
+    "industry": "个人效率",
+    "difficulty": "hard",
+    "idea": "我想给经常出差的写作者做离线笔记应用。手机和电脑断网期间改过同一篇文章，联网后也能找回两份修改。",
+    "target_market": "全球英语市场",
+    "research_focus": "同文档冲突检测、自动合并、冲突副本和版本恢复",
+    "review": "是否区分同步成功、保留两个版本和自动合并内容？[Obsidian Sync](https://help.obsidian.md/sync/troubleshoot)"
+  },
+  {
+    "id": "case_025",
+    "industry": "个人效率",
+    "difficulty": "hard",
+    "idea": "我想给家庭用户做照片整理工具，能找出多次备份的重复照片，也能让用户自己挑选连拍中要保留的照片。",
+    "target_market": "全球个人与家庭用户",
+    "research_focus": "完全重复与视觉相似检测、原图保留、误删恢复",
+    "review": "是否区分相同文件与相似照片？是否核实删除对其他设备副本的影响？[Immich](https://docs.immich.app/features/duplicates-utility/)"
+  },
+  {
+    "id": "case_026",
+    "industry": "本地生活",
+    "difficulty": "easy",
+    "idea": "我想给独立美发店做线上预约工具，让顾客自己选服务、发型师和时间，店员少接预约电话。",
+    "target_market": "英国",
+    "research_focus": "员工排班、可约时间、预约提醒和改期",
+    "review": "是否说明服务时长与员工空档如何影响可约时间？[Fresha](https://www.fresha.com/for-business)"
+  },
+  {
+    "id": "case_027",
+    "industry": "本地生活",
+    "difficulty": "medium",
+    "idea": "我想做一个社区遛狗预约平台，上班族能固定每周预约几次，结束后收到服务记录。",
+    "target_market": "美国",
+    "research_focus": "固定周期预约、服务者筛选、遛狗路线或照片反馈",
+    "review": "是否区分周期预约和一次预约多个日期？服务记录包含哪些可核实内容？[Rover](https://www.rover.com/dog-walking/)"
+  },
+  {
+    "id": "case_028",
+    "industry": "本地生活",
+    "difficulty": "medium",
+    "idea": "我想给网球俱乐部做球场预订系统，会员可提前预约，热门时段有人取消时通知候补用户。",
+    "target_market": "北美",
+    "research_focus": "不同会员的预约窗口、场地冲突、取消候补规则",
+    "review": "是否区分场地候补与课程候补，以及通知和自动补位？[CourtReserve](https://courtreserve.com/)"
+  },
+  {
+    "id": "case_029",
+    "industry": "本地生活",
+    "difficulty": "hard",
+    "idea": "我想帮面包店在打烊前卖掉当天剩余食品。商家临近关店才知道剩多少，顾客在线预订后限时到店领取。",
+    "target_market": "英国",
+    "research_focus": "不确定库存、取货时间窗、商家临时缺货与顾客未到店的处理",
+    "review": "是否分别核实商家取消和顾客爽约的处理规则，并注明适用地区？[Too Good To Go](https://www.toogoodtogo.com/en-us/how-does-the-app-work)"
+  },
+  {
+    "id": "case_030",
+    "industry": "本地生活",
+    "difficulty": "hard",
+    "idea": "我想给同时运营多个社区活动站点的公益组织做志愿者排班工具，临时有人请假时能找到有资格的替补。",
+    "target_market": "美国",
+    "research_focus": "跨站点时间冲突、岗位资格限制、候补通知与替补确认",
+    "review": "是否区分发送招募通知、筛选合格人员和自动补位？[VolunteerHub](https://volunteerhub.com/platform/volunteer-scheduling)"
+  }
+]

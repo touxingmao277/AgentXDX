@@ -18,6 +18,8 @@
 
 ## 功能概览
 
+- [命令行评测](#手动评测研究流程)使用固定的 30 个产品想法，支持真实联网和固定资料回放，记录事实引用、返工、耗时和模型开销。
+
 - 通过网页新建、查看和删除历史会话；删除前确认，关联的对话、研究任务和报告等数据一并清理。
 - 根据消息和近期上下文判断意图：普通聊天、已有报告追问、新研究任务或需要澄清的问题分别处理。
 - 使用 Tavily 搜索公开资料，并记录标题、链接、摘录和获取时间。
@@ -213,10 +215,89 @@ uv run python -m backend.app.workers.run
 
 ```powershell
 uv run python -m pytest -q
-uv run ruff check backend
-uv run ruff format --check backend
+uv run ruff check backend evals
+uv run ruff format --check backend evals
 node --check frontend/main.js
 ```
+
+## 手动评测研究流程
+
+在项目根目录运行命令。修改代码、换模型、启动项目均不会触发评测。**Live 真实调用搜索服务和聊天模型，Replay 只复用搜索资料，仍会调用聊天模型。** 首次试用可以先选少量题。查询历史、比较已有报告和设定基线无需调用外部服务。
+
+### 第一步　选择评测模式
+
+| 你想做什么 | 使用方式 | 会产生哪些调用 |
+| --- | --- | --- |
+| 第一次采集资料，或检查完整研究流程 | `--mode live` | Tavily 搜索和聊天模型 |
+| 对比模型或 Prompt 的改动，保持搜索资料相同 | `--mode replay` | 聊天模型，搜索结果从本地读取 |
+| 查看历史、指定基线或比较两次已有结果 | `--list`、`--baseline`、`--compare` | 只读写本地文件 |
+
+### 第二步　确认模型与价格
+
+评测读取项目根目录 `.env` 的 `OPENAI_MODEL`，以完整模型名匹配 [evals/pricing.json](evals/pricing.json)。以下为阿里云百炼华北 2（北京）的实时推理公开价格，单位为人民币元 / 百万 Token。研究流程未开启深度思考，采用 [Qwen Plus 默认非思考模式](https://help.aliyun.com/zh/model-studio/deep-thinking/)。
+
+| 模型与单次请求的输入量 | 普通输入 | 缓存命中输入 | 输出 |
+| --- | ---: | ---: | ---: |
+| [qwen-plus](https://help.aliyun.com/zh/model-studio/qwen-plus) · ≤ 128,000 | 0.8 | 0.16 | 2 |
+| qwen-plus · 128,001～256,000 | 2.4 | 0.48 | 20 |
+| qwen-plus · > 256,000 | 4.8 | 0.96 | 48 |
+| [qwen3.7-text-embedding-flash](https://help.aliyun.com/zh/model-studio/qwen3-7-text-embedding-flash) | 0.125 | — | 不计输出 |
+
+**每次模型调用独立选档。** 按[官方计价规则](https://help.aliyun.com/zh/model-studio/model-pricing)，128K 对应 128,000 Token。用本次总输入确定一档，按该档计算全部输入和输出，再把各次调用相加。一次输入 10,000、输出 2,000 Token 且无缓存命中时，估算费用为 `(10000 × 0.8 + 2000 × 2) ÷ 1000000 = 0.012 元`。
+
+服务返回的缓存命中量按缓存单价计算，其余输入按普通单价计算。缺少缓存明细时全部输入按普通单价估算。当前研究评测不调用向量模型，向量单价仅作配置留存。报告不含 Tavily 费用、免费额度、活动优惠或额外折扣，实际扣费以服务商账单为准。
+
+换模型时，在 `pricing.json` 增加与 `OPENAI_MODEL` 同名的条目，填写 `currency`、`input_per_million`、`output_per_million`。固定单价可省略 `tiers`，阶梯单价按 `above_input_tokens` 从小到大填写，严格超过该值才进入下一档。若改用其他地域或思考模式，需要同步调整单价。缺少单价时仍会记录 Token，缺价格或用量的费用显示为未知，已知部分单列。
+
+### 第三步　试跑 3 题并检查结果
+
+沿用上文的 `.env` 配置，宿主机需能访问 PostgreSQL、Redis 和模型服务，Live 还需配置 Tavily 并启动 MCP。命令行会把 Compose 默认的 `http://mcp:8001/mcp` 映射为宿主机的 `http://127.0.0.1:8001/mcp`。评测进程自带专用 Worker，不需要启动前端、API 或业务 Worker。
+
+```powershell
+docker compose up -d postgres redis mcp
+uv run python -m evals.runner --help
+uv run python -m evals.runner --mode live --limit 3
+```
+
+把下文的 `TRIAL_ID` 替换为刚才 3 题试跑的运行编号。先打开报告，查看成功题数、失败原因和模型费用。若前三题已有搜索资料，可以回放其中两题。尚未采齐默认资料时，回放需要显式选择资料编号。
+
+```powershell
+uv run python -m evals.runner --list
+Get-Content -Encoding UTF8 evals/results/TRIAL_ID/report.md
+uv run python -m evals.runner --mode replay --fixtures TRIAL_ID --cases case_001 case_003
+```
+
+### 第四步　执行全量评测并手动指定基线
+
+下面的 `LIVE_ID` 和 `REPLAY_ID` 分别使用 30 题全量联网评测和全量回放评测的运行编号。3 题试跑不能设置为基线。
+
+1. 运行 `uv run python -m evals.runner --mode live` 评测全部 30 题。默认串行，可添加 `--concurrency 2`，范围为 1 到 4。建议对照实验保持相同并发数。
+2. 查看 `evals/results/运行编号/report.md` 和 `result.json`。前者列出指标、各 Agent 耗时和用量、失败题与退步项。后者保留逐题报告、来源摘录、调用记录、审核反馈、返工原因与配置版本。单题失败后继续，全部成功返回 0，存在失败返回 1。
+3. 确认结果后，运行 `uv run python -m evals.runner --baseline LIVE_ID` 手动指定基线。只接受已结束且覆盖全部 30 题、至少有一份有效报告的运行。部分题可与基线中的同一批题比较。
+4. 使用 `uv run python -m evals.runner --mode replay` 评测默认资料。首次采齐 30 题初始搜索结果的 Live 会成为默认资料版本，后续 Live 不覆盖。切换资料时显式添加 `--fixtures LIVE_ID`。完成后用 `--baseline REPLAY_ID` 单独设置回放基线。
+5. 此后每轮自动对照启动时的匹配基线。不同模式、题集、评分版本、回放资料分别管理。旧结果与基线记录均保留。选择新的基线不改变之前的报告。
+
+| 操作 | 命令 |
+| --- | --- |
+| 查看历史、当前基线和资料编号 | `uv run python -m evals.runner --list` |
+| 继续中断的评测 | `uv run python -m evals.runner --resume RUN_ID` |
+| 比较两次兼容的历史结果 | `uv run python -m evals.runner --compare OLD_ID NEW_ID` |
+
+每完成一题都会原子保存结果。按 Ctrl+C 停止后，续跑会跳过已有结果的题目（包括已记录的失败题）。当时正在执行的题从头开始，之前未入档的调用可能已扣费。模型、提示词与输出结构、价格或资料变更后需另开一轮。历史对比要求旧结果覆盖新结果的题号，输出到新结果目录下的 `vs_旧编号.md`。
+
+### 评测口径
+
+V1 固定为 6 个行业，每个行业 5 题，简单、中等、困难各 10 题。启动时校验内容。仅把产品想法、目标市场与研究重点传给研究流程，`review` 中的核查提示和参考产品只供人工检查。回放按题号分别读取首次资料和返工补搜资料。缺首次资料时启动前提示，缺补搜时该题记录 `missing_revision_fixture`，不会调用搜索服务补齐。
+
+| 指标 | 计算方式 |
+| --- | --- |
+| 任务成功率 | 已成功落库且必要内容有效的报告数 ÷ 已结束题数。仅有证据缺口的报告单列，最终质疑未通过也会单列 |
+| 事实引用覆盖率 | 成功报告中有可追溯来源的事实数 ÷ 应引用事实总数。统计竞品概览、目标用户、功能、差异点和比较事实。同一竞品内相同文本去重，比较项单独去重。编号须对应有 HTTP(S) 地址和摘录的来源，证据内容是否支持结论由人工复核 |
+| 质疑返工率 | 实际进入返工节点的题数 ÷ 完成首次质疑的题数。网络等故障的系统重试另计 |
+| 平均耗时 | 成功题从创建会话、排队到读取落库报告的平均秒数，包含重试与返工时间。失败耗时单列 |
+| 单题模型成本 | 所有题（含失败、重试、返工）的输入与输出 Token 分别乘以单价求和，再除以已结束题数。Tavily 及其他服务费用不计入模型成本 |
+
+评测复用任务创建、ARQ、LangGraph 和 PostgreSQL 持久化逻辑，每题独立会话与队列。首次执行自动创建 `agentd_eval` schema，数据库用户需有创建权限。自动重试使用进程内检查点。评测不进入普通会话和 WebSocket，不包含前端、HTTP 传输和聊天意图识别。搜索快照、运行结果和基线只在本地保存，已从 Git 和 Docker 构建上下文排除。
 
 ## 项目结构
 
@@ -233,6 +314,14 @@ node --check frontend/main.js
 ├── compose.yaml                         # 编排 PostgreSQL、Redis、API、worker、MCP 和前端服务
 ├── pyproject.toml                         # Python 项目元数据、依赖组及 pytest/Ruff 配置
 ├── uv.lock                                # 锁定 Python 依赖版本，保证安装结果可复现
+├── evals/
+│   ├── datasets/research_v1.json           # 已冻结的 30 题和人工核查要点
+│   ├── pricing.json                        # 模型计价配置
+│   ├── runner.py                           # 手动执行、恢复、指定基线和历史比较
+│   ├── execution.py                        # 独立队列、回放、模型用量与执行事件
+│   ├── metrics.py                          # 逐题评分和批次统计
+│   ├── storage.py                          # 版本校验、原子存档与基线管理
+│   └── report.py                           # Markdown 报告和对比
 ├── backend/
 │   ├── __init__.py                        # backend Python 包标记
 │   ├── app/
@@ -288,6 +377,7 @@ node --check frontend/main.js
 │   │       └── 0004_task_error_code.py        # 为任务保存可展示的错误类别
 │   └── tests/
 │       ├── test_context.py                 # 验证上下文预算、历史裁剪和摘要处理
+│       ├── test_evaluations.py             # 验证题集、回放、用量计分、续跑和基线
 │       ├── test_embeddings.py              # 验证嵌入维度配置与语义记忆兼容逻辑
 │       ├── test_foundation.py               # 验证基础配置和基础组件
 │       ├── test_full_workflow.py         # 模拟搜索和模型，验收会话、研究、报告、导出和删除全流程
@@ -315,5 +405,7 @@ node --check frontend/main.js
 `backend/migrations/versions/` 中的文件按编号记录数据库结构变化：`0001_initial.py` 创建最初的数据表和索引；`0002_memory_vector_1024.py` 将语义记忆向量列调整为 1024 维；`0003_single_current_summary.py` 清理同一会话多余的旧摘要，只保留最新一份，并建立唯一约束；`0004_task_error_code.py` 为任务增加错误类别列。服务启动时会自动应用尚未执行的迁移。
 
 ## 测试覆盖
+
+评测模块默认使用本地模拟数据测试计分、续跑与基线。若要验证真实队列，先让 `DATABASE_URL` 和 `REDIS_URL` 指向独立测试服务，完成 Alembic 迁移，并在测试进程中设置 `AGENTD_EVAL_INTEGRATION=1`，运行 `uv run python -m pytest backend/tests/test_evaluations.py`。此测试对 30 题分别模拟 Live 和 Replay，使用真实 ARQ、Redis、PostgreSQL 和本地模型与搜索替身。测试资料输出到 pytest 临时目录，数据库记录留在测试库的 `agentd_eval` 中。
 
 完整流程测试使用假的模型、搜索工具和任务队列，不会调用真实模型或 Tavily 服务，也不会产生外部费用。测试按以下顺序验证：创建会话 → 创建研究任务 → 模拟搜索和四个 Agent → 生成报告 → 导出 Markdown/PDF/Word → 在同一会话创建第二个研究版本 → 删除会话。其余单元测试覆盖上下文摘要、意图路由、返工与重试、取消、错误分类、报告接口和会话删除。

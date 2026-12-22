@@ -83,6 +83,13 @@ async def create_task(
     request: CreateTaskRequest,
     db: AsyncSession = Depends(get_session),
 ) -> Task:
+    return await submit_task(session_id, request, db, _enqueue)
+
+
+async def submit_task(
+    session_id: UUID, request: CreateTaskRequest, db: AsyncSession, enqueue
+) -> Task:
+    """接口与评测共用相同的任务创建逻辑，队列由调用方指定。"""
     session = await db.scalar(
         select(ResearchSession).where(ResearchSession.id == session_id).with_for_update()
     )
@@ -116,7 +123,7 @@ async def create_task(
     await db.commit()
     await db.refresh(task)
     try:
-        await _enqueue(task.id, str(task.id))
+        await enqueue(task.id, str(task.id))
     except Exception as exc:
         await _record_queue_failure(db, task, exc)
     return task

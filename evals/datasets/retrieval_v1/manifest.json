@@ -1,0 +1,146 @@
+{
+  "status": "retrieval_v1",
+  "origin": "原创虚构业务文档",
+  "documents": [
+    {
+      "id": "D01",
+      "file": "corpus/D01_青禾采购_审批与撤回手册.pdf",
+      "title": "青禾采购 审批与撤回手册",
+      "topic": "采购审批与询价",
+      "sha256": "9bf5c631f27eec15ee1c0de3f06521a8e961657c3bdd95a52dd2465f1ecc5c0f"
+    },
+    {
+      "id": "D02",
+      "file": "corpus/D02_岚桥采购_标准订单操作规程.docx",
+      "title": "岚桥采购 标准订单操作规程",
+      "topic": "采购审批与询价",
+      "sha256": "5aaca9129e998c2d631e1a9856fcb11bd8292fdbbaf16e9f337852a5d8c55bba"
+    },
+    {
+      "id": "D03",
+      "file": "corpus/D03_禾尺询价_报价归一与定标说明.md",
+      "title": "禾尺询价 报价归一与定标说明",
+      "topic": "采购审批与询价",
+      "sha256": "e10e256a3e8a1d45827098c32d765183bfd64594852a5f477e34143badff21a3"
+    },
+    {
+      "id": "D04",
+      "file": "corpus/D04_栖石询价_供应商报价接口.md",
+      "title": "栖石询价 供应商报价接口",
+      "topic": "采购审批与询价",
+      "sha256": "3b81059e6e91224f02412f784a0680cb9648dcc3f5e34a055b618c1c719275d7"
+    },
+    {
+      "id": "D05",
+      "file": "corpus/D05_松塔仓储_门店补货与调拨指南.pdf",
+      "title": "松塔仓储 门店补货与调拨指南",
+      "topic": "库存与履约",
+      "sha256": "47297a8c4aafc5ae9360ec5d90c93fb7adea59a36704e9c6ffe993f03c3a1fed"
+    },
+    {
+      "id": "D06",
+      "file": "corpus/D06_岭谷仓储_原料领用与批次管理.docx",
+      "title": "岭谷仓储 原料领用与批次管理",
+      "topic": "库存与履约",
+      "sha256": "d692fb7e2241b4d30f47b1ebc040ff3f90981078b8d86d8e4aceab2b39186acd"
+    },
+    {
+      "id": "D07",
+      "file": "corpus/D07_澄湾自提_下单与逾期处置.md",
+      "title": "澄湾自提 下单与逾期处置",
+      "topic": "库存与履约",
+      "sha256": "9d88deb7e2756d2d83972664c65f7a857ea67435e2daa529cd7694dbadcab041"
+    },
+    {
+      "id": "D08",
+      "file": "corpus/D08_石岸自提_门店核销速查.md",
+      "title": "石岸自提 门店核销速查",
+      "topic": "库存与履约",
+      "sha256": "cb26998ef5d83369849766f934935f228ff634d80a3bf7dfc35ed9b70e1ed54a"
+    },
+    {
+      "id": "D09",
+      "file": "corpus/D09_简舟客服_会话分派手册.pdf",
+      "title": "简舟客服 会话分派手册",
+      "topic": "客服与售后",
+      "sha256": "3b4b56a88de4bafab7b29678102aacd06999bd5ad75e9295034c0d05044f92d9"
+    },
+    {
+      "id": "D10",
+      "file": "corpus/D10_沐帆客服_机器人交接规范.docx",
+      "title": "沐帆客服 机器人交接规范",
+      "topic": "客服与售后",
+      "sha256": "29335fddb4d7513c56adfe4b589ba38cc2bd0f5c945d28132a6c381de2d4bf47"
+    },
+    {
+      "id": "D11",
+      "file": "corpus/D11_云杉售后_换货履约操作指引.md",
+      "title": "云杉售后 换货履约操作指引",
+      "topic": "客服与售后",
+      "sha256": "b8d084886f4338a44d0481367d5a03d0f01d53f2dfbbcaddb3e05cd02657276c"
+    },
+    {
+      "id": "D12",
+      "file": "corpus/D12_原野售后_逆向物流接入说明.md",
+      "title": "原野售后 逆向物流接入说明",
+      "topic": "客服与售后",
+      "sha256": "40e7db763817c706b53e6ba9cb80557e30cc34d7603154d693070e930f0aaa83"
+    },
+    {
+      "id": "D13",
+      "file": "corpus/D13_知汀课堂_作业互评教师指南.pdf",
+      "title": "知汀课堂 作业互评教师指南",
+      "topic": "课程与互评",
+      "sha256": "4eb2a13773aa3ead466e65f44af83bd2f93c5c892a4a9f1d1a3b28402458dcb8"
+    },
+    {
+      "id": "D14",
+      "file": "corpus/D14_书屿课堂_同伴反馈与申诉.docx",
+      "title": "书屿课堂 同伴反馈与申诉",
+      "topic": "课程与互评",
+      "sha256": "6253cec73819db030a1dcec6214578637f3571bd3d75c193586da8fdc54edc95"
+    },
+    {
+      "id": "D15",
+      "file": "corpus/D15_星埠学堂_断网教学与同步说明.md",
+      "title": "星埠学堂 断网教学与同步说明",
+      "topic": "课程与互评",
+      "sha256": "cf0a692eec788cb286ee6ac42e918fc6890ca5d4b2e754d2419724a886611970"
+    },
+    {
+      "id": "D16",
+      "file": "corpus/D16_墨林学堂_本地课堂部署说明.md",
+      "title": "墨林学堂 本地课堂部署说明",
+      "topic": "课程与互评",
+      "sha256": "993a83af579cad34d4ee6125abe76aed856541e412d040f70aa998d1f2ec0759"
+    },
+    {
+      "id": "D17",
+      "file": "corpus/D17_白栈监控_可用性告警规则.pdf",
+      "title": "白栈监控 可用性告警规则",
+      "topic": "开发工具与发布",
+      "sha256": "701fd2c176f6d99500e8321fa7fac074a787dbf57ae982ab12b6b276de5124d9"
+    },
+    {
+      "id": "D18",
+      "file": "corpus/D18_蓝栈监控_事件与通知配置.docx",
+      "title": "蓝栈监控 事件与通知配置",
+      "topic": "开发工具与发布",
+      "sha256": "a462c30ac86c7ee7abe951d733d44204d767b6980a3ff89544c02a4c83080c47"
+    },
+    {
+      "id": "D19",
+      "file": "corpus/D19_橙帆发布_功能开关操作指南.md",
+      "title": "橙帆发布 功能开关操作指南",
+      "topic": "开发工具与发布",
+      "sha256": "f2cc25196d0ccde6e9e06123fd7d2dd0ace101e968fbe2437fa8ebba4a4d1d04"
+    },
+    {
+      "id": "D20",
+      "file": "corpus/D20_青帆发布_配置同步与回退.md",
+      "title": "青帆发布 配置同步与回退",
+      "topic": "开发工具与发布",
+      "sha256": "c6d235c95988eb37ff65d7cdd393beaf7645f53850ef6f02b4f75b5beb144f6f"
+    }
+  ]
+}

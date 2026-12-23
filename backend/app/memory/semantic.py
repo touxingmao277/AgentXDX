@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.config import Settings
 from backend.app.domain.models import EMBEDDING_DIMENSIONS, Memory
+from backend.app.infrastructure.embeddings import client, configuration_error
 
 logger = logging.getLogger(__name__)
 MAX_DISTANCE = 0.5
@@ -28,31 +29,16 @@ class SemanticMemory:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    def _configuration_error(self) -> str | None:
-        if not self.settings.embedding_model or not self.settings.embedding_dimensions:
-            return "未配置嵌入模型；当前使用会话历史与摘要"
-        if self.settings.embedding_dimensions != EMBEDDING_DIMENSIONS:
-            return f"当前向量列为 {EMBEDDING_DIMENSIONS} 维；配置不匹配，已降级为历史与摘要"
-        return None
-
     async def _embed(self, content: str) -> list[float]:
-        model = OpenAIEmbeddings(
-            api_key=self.settings.openai_api_key,
-            base_url=self.settings.openai_base_url or None,
-            model=self.settings.embedding_model,
-            dimensions=self.settings.embedding_dimensions,
-            # 百炼接口要求原始文本，而不是默认的 token 数组。
-            check_embedding_ctx_length=False,
-        )
+        model = client(self.settings, OpenAIEmbeddings)
         vector = await model.aembed_query(content)
         if len(vector) != EMBEDDING_DIMENSIONS:
             raise ValueError("嵌入模型返回的维度与数据库不一致")
         return vector
 
     async def find(self, db: AsyncSession, session_id: UUID, question: str) -> MemoryMatches:
-        configuration_error = self._configuration_error()
-        if configuration_error:
-            return MemoryMatches([], configuration_error)
+        if error := configuration_error(self.settings):
+            return MemoryMatches([], f"{error}。当前使用会话历史与摘要")
         try:
             vector = await self._embed(question)
             distance = Memory.embedding.cosine_distance(vector)
@@ -77,7 +63,7 @@ class SemanticMemory:
 
     async def remember(self, db: AsyncSession, session_id: UUID, content: str) -> None:
         """只保存用户输入；提交由上层和消息写入一起负责。"""
-        if self._configuration_error():
+        if configuration_error(self.settings):
             return
         try:
             vector = await self._embed(content)

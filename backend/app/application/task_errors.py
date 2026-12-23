@@ -9,6 +9,10 @@ class TaskCancelled(Exception):
     """用于让研究流程在当前外部请求结束后停止。"""
 
 
+class KnowledgeError(Exception):
+    """会话资料不可用或证据不足。"""
+
+
 class TavilySearchError(Exception):
     """MCP/Tavily 搜索步骤失败。"""
 
@@ -25,6 +29,8 @@ class TaskError:
 
 def classify_task_error(error: Exception, stage: str) -> TaskError:
     """按错误来源给出稳定代码和简短处理提示。"""
+    if isinstance(error, KnowledgeError):
+        return TaskError("knowledge_unavailable", str(error))
     if isinstance(error, ModelConfigurationError) or stage == "config":
         return TaskError(
             "model_configuration", "聊天模型配置有误，请检查密钥、模型名称和服务地址。"

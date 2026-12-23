@@ -77,7 +77,13 @@ def test_system_status_only_reports_configuration_and_dependency_health(monkeypa
             openai_model="model-name",
             tavily_api_key="secret",
             embedding_model="embedding-model",
+            embedding_base_url="https://embedding.example/v1",
+            embedding_api_key="embedding-secret",
             embedding_dimensions=1024,
+            rerank_enabled=True,
+            rerank_model="rerank",
+            rerank_url="https://rerank.example/v1/rerank",
+            rerank_api_key="rerank-secret",
         ),
     )
 
@@ -93,6 +99,7 @@ def test_system_status_only_reports_configuration_and_dependency_health(monkeypa
         "chat_model": {"configured": True},
         "tavily": {"configured": True},
         "embedding_model": {"configured": True},
+        "rerank_model": {"configured": True, "enabled": True},
         "postgres": {"healthy": True},
         "redis": {"healthy": True},
     }

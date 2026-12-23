@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -13,7 +14,8 @@ from backend.app.agents.schemas import (
     ResearchReport,
     evidence_ids,
 )
-from backend.app.application.task_errors import TaskCancelled, TavilySearchError
+from backend.app.application.task_errors import KnowledgeError, TaskCancelled, TavilySearchError
+from backend.app.knowledge.evidence import GUARD, number_sources, reference
 
 SearchFunction = Callable[[str], Awaitable[list[dict[str, Any]]]]
 ProgressFunction = Callable[[str, str], Awaitable[None]]
@@ -80,7 +82,7 @@ def _render_markdown(report: ResearchReport) -> str:
     lines.extend(f"- {item}" for item in concerns)
     lines.extend(f"- {item}" for item in report.limitations)
     lines.extend(["", "## 来源"])
-    lines.extend(f"- [{item['id']}] [{item['title']}]({item['url']})" for item in report.sources)
+    lines.extend(reference(item) for item in report.sources)
     return "\n".join(lines).strip() + "\n"
 
 
@@ -93,10 +95,14 @@ def build_research_graph(
     check_cancelled: Callable[[], Awaitable[bool]] | None = None,
     observe: Callable[[str, dict], None] | None = None,
     replay: bool = False,
+    source_mode: str = "web",
+    search_documents: Callable | None = None,
 ):
+    guard = GUARD if source_mode != "web" else ""
+
     async def research(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
-        await progress("research", "正在搜索公开资料")
+        await progress("research", "正在准备研究资料")
         query = f"{state['idea']} 竞品 产品 功能"
         if state.get("target_market"):
             query += f" {state['target_market']}"
@@ -105,28 +111,55 @@ def build_research_graph(
         if state.get("revision_request"):
             await progress("research", "根据审核意见补充搜索资料")
             query += f" {state['revision_request']}"
-        await progress(
-            "research", "正在读取固定资料" if replay else "正在通过 Tavily 搜索竞品和公开资料"
+        warnings = []
+
+        async def web():
+            if source_mode == "documents":
+                return []
+            await progress(
+                "research", "正在读取固定资料" if replay else "正在通过 Tavily 搜索竞品和公开资料"
+            )
+            try:
+                return await search(query)
+            except Exception as exc:
+                if replay:
+                    raise
+                if source_mode == "combined":
+                    warnings.append("联网搜索不可用，本次仅使用会话资料")
+                    return []
+                raise TavilySearchError(str(exc)) from exc
+
+        async def local():
+            if source_mode == "web":
+                return []
+            try:
+                result = await search_documents(query)
+            except KnowledgeError as exc:
+                if source_mode != "combined":
+                    raise
+                warnings.append(str(exc))
+                return []
+            warnings.extend(result.warnings)
+            if not result.hits:
+                warnings.append("所选资料中未检索到足够证据")
+            return result.hits
+
+        if source_mode != "web":
+            await progress("research", "正在检索勾选的会话资料")
+        results, hits = await asyncio.gather(web(), local())
+        if source_mode != "web":
+            await progress("research", f"本轮检索获得 {len(hits)} 条文档摘录")
+        for warning in warnings:
+            await progress("research", warning)
+        sources = number_sources(
+            state.get("sources", []) if source_mode != "web" else [], results, hits
         )
-        try:
-            results = await search(query)
-        except Exception as exc:
-            if replay:
-                raise
-            raise TavilySearchError(str(exc)) from exc
-        await progress("research", f"搜索完成，找到 {len(results)} 条资料，正在识别竞品")
-        sources = [
-            {
-                "id": f"S{index}",
-                "title": str(item.get("title", "未命名来源")),
-                "url": str(item.get("url", "")),
-                "snippet": str(item.get("snippet", "")),
-            }
-            for index, item in enumerate(results, start=1)
-        ]
+        if not sources and source_mode != "web":
+            raise KnowledgeError("，".join(warnings) or "资料不足，无法生成研究报告")
+        await progress("research", f"搜索完成，找到 {len(sources)} 条资料，正在识别竞品")
         structured = model.with_structured_output(ResearchFindings)
         prompt = (
-            "你是竞品研究员。只根据给定搜索资料识别最多三款竞品。不得补造事实；"
+            guard + "你是竞品研究员。只根据给定搜索资料识别最多三款竞品。不得补造事实；"
             "概览、目标用户、每个功能和差异点各用一条独立的 text 陈述，分别填入自己的 "
             "source_ids，不能只给竞品整体引用。资料不足请列入 evidence_gaps。\n"
             f"产品想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
@@ -134,6 +167,7 @@ def build_research_graph(
         )
         findings = await structured.ainvoke(prompt)
         await progress("research", f"已整理 {len(findings.competitors)} 款候选竞品及来源")
+        findings.evidence_gaps.extend(warnings)
         valid_ids = evidence_ids(sources)
         for competitor in findings.competitors:
             for fact in competitor.facts():
@@ -149,7 +183,7 @@ def build_research_graph(
         await progress("analysis", "正在比较竞品差异")
         structured = model.with_structured_output(CompetitorAnalysis)
         result = await structured.ainvoke(
-            "你是产品分析师。comparison 中每项写一条包含竞品名的比较事实 text 和对应 "
+            guard + "你是产品分析师。comparison 中每项写一条包含竞品名的比较事实 text 和对应 "
             "source_ids。分析判断放在 market_patterns 和 opportunities，证据不足列入缺口。\n"
             f"想法：{state['idea']}\n"
             f"竞品：{state.get('findings', {})}\n"
@@ -183,7 +217,8 @@ def build_research_graph(
         await progress("critique", "正在检查来源与未验证假设")
         structured = model.with_structured_output(Critique)
         result = await structured.ainvoke(
-            "你是严格的证据审查者。逐条核对竞品及比较事实的来源编号与对应摘录，列出未经支持的断言、"
+            guard + "你是严格的证据审查者。逐条核对竞品及比较事实的来源编号与对应摘录，"
+            "列出未经支持的断言、"
             "冲突和资料缺口。只有发现会影响核心结论、且能具体修复的问题才建议返工；"
             "尚需访谈验证的假设或无法解决的资料缺口直接列出，不应触发返工。"
             "revision_target 只能是 none、research、analysis、product；"

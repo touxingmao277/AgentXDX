@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api.conversation import router as conversation_router
+from backend.app.api.documents import router as documents_router
 from backend.app.api.reports import router as reports_router
 from backend.app.api.sessions import router as sessions_router
 from backend.app.api.system import router as system_router
@@ -18,6 +19,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(system_router)
+app.include_router(documents_router)
 app.include_router(sessions_router)
 app.include_router(tasks_router)
 app.include_router(reports_router)

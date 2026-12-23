@@ -9,6 +9,8 @@ def settings(dimensions=1024, model="qwen3.7-text-embedding-flash"):
     return SimpleNamespace(
         embedding_model=model,
         embedding_dimensions=dimensions,
+        embedding_api_key="embedding-key",
+        embedding_base_url="https://embedding.example/v1",
         openai_api_key="test",
         openai_base_url="https://example.com/v1",
     )
@@ -34,6 +36,8 @@ async def test_user_memory_uses_1024_dimensions_and_text_input(monkeypatch):
     await semantic.SemanticMemory(settings()).remember(FakeDatabase(), session_id, "独立书店")
     assert EMBEDDING_DIMENSIONS == Memory.__table__.c.embedding.type.dim == 1024
     assert options["dimensions"] == 1024
+    assert options["api_key"] == "embedding-key"
+    assert options["base_url"] == "https://embedding.example/v1"
     assert options["check_embedding_ctx_length"] is False
     assert saved[0].session_id == session_id
     assert saved[0].content == "独立书店"

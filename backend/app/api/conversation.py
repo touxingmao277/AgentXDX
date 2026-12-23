@@ -1,16 +1,21 @@
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.agents.schemas import MessageIntent
+from backend.app.agents.schemas import MessageIntent, evidence_ids
+from backend.app.api.documents import Scope
+from backend.app.application.task_errors import KnowledgeError
 from backend.app.config import get_settings
 from backend.app.domain.models import Memory, Message
 from backend.app.domain.models import Session as ResearchSession
 from backend.app.infrastructure.database import get_session
+from backend.app.knowledge.evidence import GUARD, number_sources, reference
+from backend.app.knowledge.retrieval import retrieve
 from backend.app.memory.context import WindowMessage, build_context, select_recent_messages
 from backend.app.memory.semantic import SemanticMemory
 from backend.app.memory.summary import ConversationSummaryService
@@ -18,7 +23,7 @@ from backend.app.memory.summary import ConversationSummaryService
 router = APIRouter(prefix="/api/sessions", tags=["conversation"])
 
 
-class FollowUpRequest(BaseModel):
+class FollowUpRequest(Scope):
     content: str = Field(min_length=1, max_length=3000)
     clarify_intent: bool = False
 
@@ -62,7 +67,12 @@ async def classify_message(
     ]
     try:
         return await model.with_structured_output(MessageIntent).ainvoke(
-            "判断最新消息的意图。chat：问候、日常交流或介绍能力；"
+            (
+                "已选会话资料，直接询问文档内容时归入 follow_up。"
+                if request.source_mode != "web"
+                else ""
+            )
+            + "判断最新消息的意图。chat：问候、日常交流或介绍能力；"
             "follow_up：就已有研究或会话内容提问，不要求新一轮联网调研；"
             "research：用户希望发起新的竞品调研、联网搜索或系统性产品研究；"
             "clarify：结合历史仍无法判断。研究想法即使没有写‘调研’也可能是 research。"
@@ -107,11 +117,59 @@ async def follow_up(
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="追问内容不能为空")
-    model = _chat_model(timeout=90)
     rows = await db.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at)
     )
     all_messages = [WindowMessage(item.role, item.content) for item in rows.scalars().all()]
+    if request.source_mode != "web" and not request.clarify_intent:
+        scope = await request.resolve(db, session_id)
+        previous = next((m.content[:400] for m in reversed(all_messages) if m.role == "user"), "")
+        query = question
+        if previous and re.search("它|上面|那[么个]|这款|该产品|他[们呢]|还有|上述", question):
+            query += " " + previous
+        try:
+            result = await retrieve(db, session_id, scope["document_ids"], query)
+        except KnowledgeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        sources = number_sources([], [], result.hits)
+        answer_text = "资料不足，所选文档中未找到可支持回答的证据。"
+        if sources:
+            model = _chat_model(timeout=90)
+            answer = await model.ainvoke(
+                [
+                    (
+                        "system",
+                        GUARD + "只根据所选文档摘录回答，每个事实后标注 [D1] 形式的编号。"
+                        "上一个问题仅供理解指代。证据不足请说明资料不足，不猜测，不自行生成来源列表。",
+                    ),
+                    ("human", f"上一个问题：{previous}\n本次问题：{question}\n文档摘录：{sources}"),
+                ]
+            )
+            text = str(answer.content)
+            refs = set(re.findall(r"\[([DS]\d+)\]", text))
+            if refs and refs <= evidence_ids(sources):
+                answer_text = (
+                    text
+                    + "\n\n**引用资料**\n\n"
+                    + "\n".join(reference(s) for s in sources if s["id"] in refs)
+                )
+        if result.warnings:
+            answer_text += "\n\n检索提示　" + "，".join(result.warnings)
+        db.add_all(
+            [
+                Message(session_id=session_id, role="user", content=question),
+                Message(session_id=session_id, role="assistant", content=answer_text),
+            ]
+        )
+        await SemanticMemory(get_settings()).remember(db, session_id, question)
+        await db.commit()
+        return {
+            "answer": answer_text,
+            "memory_status": "已检索会话资料",
+            "sources": sources,
+            "warnings": result.warnings,
+        }
+    model = _chat_model(timeout=90)
     older, recent = select_recent_messages(all_messages, token_budget=6000)
     summary_service = ConversationSummaryService()
     summary_state = await summary_service.update_if_needed(db, session_id, older, model)

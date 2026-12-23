@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.api.documents import Scope
 from backend.app.application.events import append_task_event
 from backend.app.application.retry import is_task_stale
 from backend.app.application.task_errors import classify_task_error
@@ -49,7 +50,7 @@ async def _record_queue_failure(db: AsyncSession, task: Task, error: Exception) 
     )
 
 
-class CreateTaskRequest(BaseModel):
+class CreateTaskRequest(Scope):
     idea: str = Field(min_length=1, max_length=3000)
     target_market: str = Field(default="", max_length=120)
     research_focus: str = Field(default="", max_length=1000)
@@ -106,6 +107,7 @@ async def submit_task(
         stage="queued",
         input={
             "idea": idea,
+            **await request.resolve(db, session_id),
             "target_market": request.target_market.strip(),
             "research_focus": request.research_focus.strip(),
         },
@@ -162,6 +164,9 @@ async def retry_task(task_id: UUID, db: AsyncSession = Depends(get_session)) -> 
         raise HTTPException(status_code=409, detail="只有失败的任务可以重新尝试")
 
     task_input = dict(task.input)
+    if task_input.get("document_ids"):
+        await db.get(ResearchSession, task.session_id, with_for_update=True)
+        await Scope.model_validate(task_input).resolve(db, task.session_id)
     attempt = int(task_input.get("manual_retry_count", 0)) + 1
     task_input["manual_retry_count"] = attempt
     task.input = task_input

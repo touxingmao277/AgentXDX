@@ -4,8 +4,10 @@ from fastapi import APIRouter
 from sqlalchemy import text
 
 from backend.app.config import get_settings
+from backend.app.infrastructure import embeddings
 from backend.app.infrastructure.database import SessionFactory
 from backend.app.infrastructure.redis import redis_client
+from backend.app.knowledge import reranker
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -33,8 +35,10 @@ async def system_status() -> dict:
     return {
         "chat_model": {"configured": bool(settings.openai_api_key and settings.openai_model)},
         "tavily": {"configured": bool(settings.tavily_api_key)},
-        "embedding_model": {
-            "configured": bool(settings.embedding_model and settings.embedding_dimensions)
+        "embedding_model": {"configured": embeddings.configuration_error(settings) is None},
+        "rerank_model": {
+            "enabled": settings.rerank_enabled,
+            "configured": reranker.configuration_error(settings) is None,
         },
         "postgres": {"healthy": postgres},
         "redis": {"healthy": redis},

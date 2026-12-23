@@ -1,5 +1,7 @@
+import re
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -25,14 +27,33 @@ class Fact(BaseModel):
 
 
 def evidence_ids(sources: list[dict[str, str]]) -> set[str]:
-    """只认可有网页地址且保存了摘录的来源，语义是否相符仍需人工复核。"""
+    """校验网页地址或文档位置及摘录，语义是否相符仍需人工复核。"""
     valid = set()
     for item in sources:
         try:
+            if item.get("kind") == "document":
+                UUID(item.get("document_id", ""))
+                UUID(item.get("chunk_id", ""))
+                title = item.get("title", "").strip()
+                if (
+                    re.fullmatch(r"D[1-9]\d*", item.get("id", ""))
+                    and re.fullmatch(r"[0-9a-f]{64}", item.get("version", ""))
+                    and title
+                    and item.get("snippet", "").strip()
+                    and int(item.get("position", "0")) > 0
+                    and (not title.lower().endswith(".pdf") or int(item.get("page", "0")) > 0)
+                ):
+                    valid.add(item["id"])
+                continue
             url = urlsplit(item.get("url", ""))
-        except ValueError:
+        except (ValueError, TypeError, AttributeError):
             continue
-        if url.scheme in {"http", "https"} and url.hostname and item.get("snippet", "").strip():
+        if (
+            not item.get("id", "").startswith("D")
+            and url.scheme in {"http", "https"}
+            and url.hostname
+            and item.get("snippet", "").strip()
+        ):
             valid.add(item["id"])
     return valid
 

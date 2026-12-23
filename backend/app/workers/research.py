@@ -21,6 +21,8 @@ from backend.app.application.task_errors import (
 from backend.app.config import get_settings
 from backend.app.domain.models import Message, Report, Source, Task
 from backend.app.infrastructure.database import SessionFactory
+from backend.app.knowledge.ingestion import index_document
+from backend.app.knowledge.retrieval import retrieve
 from backend.app.orchestration.graph import build_research_graph
 
 settings = get_settings()
@@ -77,6 +79,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
         if task is None or task.status in {"succeeded", "cancelled"}:
             return
         session_id = task.session_id
+        task_input = dict(task.input)
         current_stage = task.stage
         task.status = "running"
         await db.commit()
@@ -126,6 +129,11 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             timeout=90,
             **({"callbacks": [evaluation], "max_retries": 0} if evaluation else {}),
         )
+
+        async def search_documents(query):
+            async with sessions() as db:
+                return await retrieve(db, session_id, task_input["document_ids"], query)
+
         async with _checkpoint_store(evaluation) as checkpointer:
             graph = build_research_graph(
                 model,
@@ -134,13 +142,10 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                 checkpointer=checkpointer,
                 check_cancelled=check_cancelled,
                 observe=evaluation.observe if evaluation else None,
+                source_mode=task_input.get("source_mode", "web"),
+                search_documents=search_documents,
                 replay=bool(evaluation and evaluation.replay),
             )
-            async with sessions() as db:
-                task = await db.get(Task, task_uuid)
-                if task is None:
-                    return
-                task_input = dict(task.input)
             graph_config = {"configurable": {"thread_id": task_id}}
             checkpoint = await checkpointer.aget_tuple(graph_config)
             result = await graph.ainvoke(
@@ -166,6 +171,9 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                         title=source["title"],
                         url=source["url"],
                         snippet=source.get("snippet", ""),
+                        metadata_json={
+                            k: v for k, v in source.items() if k not in {"title", "url", "snippet"}
+                        },
                     )
                 )
             existing_report = await db.scalar(select(Report).where(Report.task_id == task_uuid))
@@ -255,7 +263,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
 
 
 class WorkerSettings:
-    functions = [run_research_task]
+    functions = [run_research_task, index_document]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_jobs = 4
     max_tries = len(RETRY_DELAYS) + 1

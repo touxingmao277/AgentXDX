@@ -1,0 +1,1110 @@
+[
+  {
+    "id": "R01",
+    "category": "精确匹配",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "采购组长。",
+    "missing_information": null,
+    "expected_documents": [
+      "D01"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D01",
+        "page": 1,
+        "section": "02  工作流编号",
+        "quote": "规则 PO-17A 用于境内常规采购，接收人为采购组长。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R02",
+    "category": "精确匹配",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "找采购员重开已截止的询价轮次。",
+    "missing_information": null,
+    "expected_documents": [
+      "D04"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D04",
+        "page": null,
+        "section": "01  响应代码",
+        "quote": "RFQ-409 表示该轮询价已经截止，供应商应联系采购员重开轮次。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R03",
+    "category": "语义改写",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "采购组长签字前可取回，原单恢复可编辑。",
+    "missing_information": null,
+    "expected_documents": [
+      "D02"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D02",
+        "page": null,
+        "section": "02  误提处理",
+        "quote": "申请人发现填错数量时，可在采购组长签字前取回申请，原单进入可编辑状态。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R04",
+    "category": "语义改写",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "登记每箱件数，把整箱价格换算为单件金额。",
+    "missing_information": null,
+    "expected_documents": [
+      "D03"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D03",
+        "page": null,
+        "section": "03  包装单位",
+        "quote": "报价以箱为单位时需要登记每箱件数。比价页面先将整箱金额换算为单件金额，再按采购数量列出预计货款。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R05",
+    "category": "跨段推理",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "采购组长接收。运费不计入，审批金额为 9,900 元，无需财务加签。",
+    "missing_information": null,
+    "expected_documents": [
+      "D01"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D01",
+        "page": 1,
+        "section": "01  审批金额口径",
+        "quote": "青禾按同一申请中全部明细的含税金额之和确定审批级别，运费单列，不计入这笔合计。"
+      },
+      {
+        "document_id": "D01",
+        "page": 1,
+        "section": "02  工作流编号",
+        "quote": "规则 PO-17A 用于境内常规采购，接收人为采购组长。"
+      },
+      {
+        "document_id": "D01",
+        "page": 2,
+        "section": "08  加签条件",
+        "quote": "审批金额超过 10,000 元时，采购组长审核后还须财务经理加签。恰好 10,000 元由组长终审。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R06",
+    "category": "跨段推理",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "会。周四起算，周一是第 5 个自然日，符合上限。",
+    "missing_information": null,
+    "expected_documents": [
+      "D03"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D03",
+        "page": null,
+        "section": "01  交付起算日",
+        "quote": "禾尺将采购方确认样品的次日记作交付周期第 1 天。周期使用自然日，周末也计入。"
+      },
+      {
+        "document_id": "D03",
+        "page": null,
+        "section": "08  时间筛选",
+        "quote": "快捷条件“短交期”只保留交付周期不超过 5 天的报价，以约定到货日为最后一天。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R07",
+    "category": "多文档对比",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "青禾由组长终审，岚桥须财务经理加签。",
+    "missing_information": null,
+    "expected_documents": [
+      "D01",
+      "D02"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D01",
+        "page": 2,
+        "section": "08  加签条件",
+        "quote": "审批金额超过 10,000 元时，采购组长审核后还须财务经理加签。恰好 10,000 元由组长终审。"
+      },
+      {
+        "document_id": "D02",
+        "page": null,
+        "section": "01  金额边界",
+        "quote": "岚桥标准订单的含税货款达到 10,000 元即须财务经理加签，低于该数由采购组长终审。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R08",
+    "category": "多文档对比",
+    "topic": "采购审批与询价",
+    "answerable": true,
+    "reference_answer": "禾尺取最后一版 900 元，栖石取最低价版本 800 元。",
+    "missing_information": null,
+    "expected_documents": [
+      "D03",
+      "D04"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D03",
+        "page": null,
+        "section": "05  报价修订",
+        "quote": "供应商在截止前可以多次提交，最终比价只采用最后一次有效版本。"
+      },
+      {
+        "document_id": "D04",
+        "page": null,
+        "section": "03  有效版本",
+        "quote": "定标时采用截止前所有有效版本中含税总价最低的一版。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R09",
+    "category": "无答案",
+    "topic": "采购审批与询价",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "未说明批量签署数量上限。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D01",
+      "page": 2,
+      "section": "08  加签条件",
+      "quote": "审批金额超过 10,000 元时，采购组长审核后还须财务经理加签。恰好 10,000 元由组长终审。"
+    }
+  },
+  {
+    "id": "R10",
+    "category": "无答案",
+    "topic": "采购审批与询价",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "只说明能下载和回执内容，未说明链接有效期。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D04",
+      "page": null,
+      "section": "05  回执导出",
+      "quote": "每轮询价结束后可下载一份回执，列出各家供应商提交时间和版本数量。"
+    }
+  },
+  {
+    "id": "R11",
+    "category": "精确匹配",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "冷藏区第 7 排第 3 格，放已拆箱原料。",
+    "missing_information": null,
+    "expected_documents": [
+      "D05"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D05",
+        "page": 1,
+        "section": "02  货位编码",
+        "quote": "库位 B-07-03 是冷藏区第 7 排第 3 格，用于放置已拆箱原料。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R12",
+    "category": "精确匹配",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "先查交付记录，该码已在另一台终端核销，不应重复交付。",
+    "missing_information": null,
+    "expected_documents": [
+      "D08"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D08",
+        "page": null,
+        "section": "01  终端提示",
+        "quote": "PICK-08 表示提货码已在另一台终端核销，店员应先查交付记录。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R13",
+    "category": "语义改写",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "不能。破损批次应隔离，审核完成前禁止出库。",
+    "missing_information": null,
+    "expected_documents": [
+      "D06"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D06",
+        "page": null,
+        "section": "03  破包处理",
+        "quote": "包装破损时，员工提交照片并将对应批次移入隔离区。审核完成前，系统禁止该批次出库。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R14",
+    "category": "语义改写",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "动态提货码和原收件人手机号后四位。",
+    "missing_information": null,
+    "expected_documents": [
+      "D07"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D07",
+        "page": null,
+        "section": "03  代领凭证",
+        "quote": "顾客在取货前可把订单转交给家人。代领人需出示动态提货码和原订单收件人手机号后四位。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R15",
+    "category": "跨段推理",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "可售量为 20 件，正好等于阈值，不预警。",
+    "missing_information": null,
+    "expected_documents": [
+      "D05"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D05",
+        "page": 1,
+        "section": "01  可售数量",
+        "quote": "松塔从账面现存量中扣除已锁定量和质检冻结量，得到可售数量。两类扣减互不重叠。"
+      },
+      {
+        "document_id": "D05",
+        "page": 2,
+        "section": "08  低量条件",
+        "quote": "试点门店的可售数量低于 20 件才会触发站内补货预警，等于 20 件时保持静默。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R16",
+    "category": "跨段推理",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "从周一 16 时算 36 小时，周三凌晨 4 时自动取消。",
+    "missing_information": null,
+    "expected_documents": [
+      "D07"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D07",
+        "page": null,
+        "section": "01  开始计时",
+        "quote": "澄湾以门店发出“备货完成”通知的时刻为保留期起点，顾客付款时间只用于交易对账。"
+      },
+      {
+        "document_id": "D07",
+        "page": null,
+        "section": "08  到期处理",
+        "quote": "常温商品保留 36 个连续小时。到期仍未领取时，订单自动取消，库存解除锁定。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R17",
+    "category": "多文档对比",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "松塔先拣乙，岭谷先拣甲。",
+    "missing_information": null,
+    "expected_documents": [
+      "D05",
+      "D06"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D05",
+        "page": 2,
+        "section": "06  批次拣选",
+        "quote": "默认优先拣选到期日最早的合格批次，到期日相同再按入库时间从早到晚排序。"
+      },
+      {
+        "document_id": "D06",
+        "page": null,
+        "section": "01  拣货顺序",
+        "quote": "岭谷按入库先后分配合格批次，先入库的先领用，即便较晚入库的批次更早到期。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R18",
+    "category": "多文档对比",
+    "topic": "库存与履约",
+    "answerable": true,
+    "reference_answer": "石岸已锁定，澄湾要付款成功才锁定。",
+    "missing_information": null,
+    "expected_documents": [
+      "D07",
+      "D08"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D07",
+        "page": null,
+        "section": "05  库存锁定",
+        "quote": "顾客付款成功时即锁定自提库存，备货员从锁定清单生成拣货任务。"
+      },
+      {
+        "document_id": "D08",
+        "page": null,
+        "section": "02  占货节点",
+        "quote": "石岸在顾客提交自提订单时锁定商品，无需等到支付成功。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R19",
+    "category": "无答案",
+    "topic": "库存与履约",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "仅说明单位换算和余量记录，没有盘亏容差。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D06",
+      "page": null,
+      "section": "02  包装换算",
+      "quote": "门店可为同一原料维护采购单位和领用单位。仓库按整袋采购时，后厨仍可以按克领用。"
+    }
+  },
+  {
+    "id": "R20",
+    "category": "无答案",
+    "topic": "库存与履约",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "资料仅说明取消、库存释放与回架，无法判断能否转为购物金。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D07",
+      "page": null,
+      "section": "08  到期处理",
+      "quote": "常温商品保留 36 个连续小时。到期仍未领取时，订单自动取消，库存解除锁定。"
+    }
+  },
+  {
+    "id": "R21",
+    "category": "精确匹配",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "企业客户专席。",
+    "missing_information": null,
+    "expected_documents": [
+      "D09"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D09",
+        "page": 1,
+        "section": "02  分派代码",
+        "quote": "路由标签 CS-VIP-2 将会话送入企业客户专席，未标级别的客户进入普通接待队列。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R22",
+    "category": "精确匹配",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "RTN-IN。",
+    "missing_information": null,
+    "expected_documents": [
+      "D12"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D12",
+        "page": null,
+        "section": "01  回传状态",
+        "quote": "事件 RTN-SCAN 表示退件已由承运商揽收，RTN-IN 表示仓库已经签收。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R23",
+    "category": "语义改写",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "不用，会自动转人工。",
+    "missing_information": null,
+    "expected_documents": [
+      "D10"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D10",
+        "page": null,
+        "section": "01  自动转接",
+        "quote": "机器人连续两次找不到可用知识条目时，将会话交给人工坐席。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R24",
+    "category": "语义改写",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "可以把换货申请改成退货。",
+    "missing_information": null,
+    "expected_documents": [
+      "D11"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D11",
+        "page": null,
+        "section": "02  可选规格",
+        "quote": "换货页面只显示当前商品下能够发出的颜色和尺码。规格缺货时，客户可以登记到货提醒，也可以把申请调整为退货。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R25",
+    "category": "跨段推理",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "未超时。欢迎语不计，人工响应耗时恰好 6 分钟。",
+    "missing_information": null,
+    "expected_documents": [
+      "D09"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D09",
+        "page": 1,
+        "section": "01  首次响应",
+        "quote": "简舟以人工客服首次发送公开回复的时间作为首次响应时刻。机器人的欢迎语和内部备注均不计入。"
+      },
+      {
+        "document_id": "D09",
+        "page": 2,
+        "section": "05  服务时钟",
+        "quote": "全天候专席从客户首条消息到首次响应连续计时，跨日也不暂停。"
+      },
+      {
+        "document_id": "D09",
+        "page": 2,
+        "section": "08  时限判定",
+        "quote": "全天候专席规定首次响应等待时间超过 6 分钟才算超时，正好 6 分钟仍达标。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R26",
+    "category": "跨段推理",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "审核已满 48 小时，手填单号不算寄出证据，系统释放库存。",
+    "missing_information": null,
+    "expected_documents": [
+      "D11"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D11",
+        "page": null,
+        "section": "01  预留开始",
+        "quote": "云杉在商家审核通过换货申请时开始预留替换品，计时从审核通过的时间戳开始。"
+      },
+      {
+        "document_id": "D11",
+        "page": null,
+        "section": "04  物流凭据",
+        "quote": "系统只接受承运商回传的第一条揽收扫描作为已寄出的证据。客户手填运单号不能替代该扫描。"
+      },
+      {
+        "document_id": "D11",
+        "page": null,
+        "section": "08  占用到期",
+        "quote": "预留满 48 小时仍未取得已寄出证据时，系统释放替换品库存。已取得证据的申请继续保留库存等待质检。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R27",
+    "category": "多文档对比",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "简舟会。沐帆只自动提供摘要和订单号。",
+    "missing_information": null,
+    "expected_documents": [
+      "D09",
+      "D10"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D09",
+        "page": 1,
+        "section": "03  上下文交接",
+        "quote": "转给真人时，客服工作台展示本轮聊天全文、机器人收集的订单号和客户上传的图片。"
+      },
+      {
+        "document_id": "D10",
+        "page": null,
+        "section": "02  交接内容",
+        "quote": "沐帆只向接手人展示机器生成的摘要和订单号，不自动带入聊天全文或上传图片。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R28",
+    "category": "多文档对比",
+    "topic": "客服与售后",
+    "answerable": true,
+    "reference_answer": "原野可以，云杉要等退件质检通过。",
+    "missing_information": null,
+    "expected_documents": [
+      "D11",
+      "D12"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D11",
+        "page": null,
+        "section": "06  发货确认",
+        "quote": "替换品在退件质检通过后才交给仓库发出。若质检未通过，客服先联系买家协商下一步。"
+      },
+      {
+        "document_id": "D12",
+        "page": null,
+        "section": "02  换货出库",
+        "quote": "原野收到承运商首条揽收扫描即可安排替换品出库，不等待退件到仓质检。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R29",
+    "category": "无答案",
+    "topic": "客服与售后",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "资料只说可向预留渠道发消息，无法确定系统会自动发短信。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D09",
+      "page": 2,
+      "section": "05  服务时钟",
+      "quote": "全天候专席从客户首条消息到首次响应连续计时，跨日也不暂停。"
+    }
+  },
+  {
+    "id": "R30",
+    "category": "无答案",
+    "topic": "客服与售后",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "资料没有退件运费补贴金额。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D12",
+      "page": null,
+      "section": "01  回传状态",
+      "quote": "事件 RTN-SCAN 表示退件已由承运商揽收，RTN-IN 表示仓库已经签收。"
+    }
+  },
+  {
+    "id": "R31",
+    "category": "精确匹配",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "不允许，只在组内分配。",
+    "missing_information": null,
+    "expected_documents": [
+      "D13"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D13",
+        "page": 1,
+        "section": "02  范围设置",
+        "quote": "配置项 PEER-G 只在同一教学组内分配评阅任务，PEER-X 则允许跨组。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R32",
+    "category": "精确匹配",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "检查本地磁盘空间是否不足。",
+    "missing_information": null,
+    "expected_documents": [
+      "D16"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D16",
+        "page": null,
+        "section": "02  导入错误",
+        "quote": "课程包导入时报错 PKG-12，表示本地磁盘空间不足。PKG-21 表示课程包版本过旧。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R33",
+    "category": "语义改写",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "教师收到退回的任务后指定新评阅人。",
+    "missing_information": null,
+    "expected_documents": [
+      "D14"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D14",
+        "page": null,
+        "section": "02  漏评处理",
+        "quote": "某位评阅人过期未交评价时，平台把任务退回给教师，由教师指定新的评阅人。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R34",
+    "category": "语义改写",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "选择题立即反馈，主观题回传后由老师批改。",
+    "missing_information": null,
+    "expected_documents": [
+      "D15"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D15",
+        "page": null,
+        "section": "04  练习反馈",
+        "quote": "选择题可在设备上立即显示正误，主观题需要老师在课程站收到作答后批改。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R35",
+    "category": "跨段推理",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "20 人具备资格，每人 3 份，共 60 项。",
+    "missing_information": null,
+    "expected_documents": [
+      "D13"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D13",
+        "page": 1,
+        "section": "01  评阅资格",
+        "quote": "知汀在分配时只统计已按时交稿且没有获准免评的学生。免评学生仍可收到同学的意见。"
+      },
+      {
+        "document_id": "D13",
+        "page": 2,
+        "section": "08  工作量核算",
+        "quote": "每名具备评阅资格的学生分到 3 份不同的他人作品。总任务数按评阅人次累计，同一作品被多人评阅分别计数。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R36",
+    "category": "跨段推理",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "先连接校内课程站绑定学号并完整下载课包。家中网络无法直连，返校连接课程站后自动回传。",
+    "missing_information": null,
+    "expected_documents": [
+      "D15"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D15",
+        "page": null,
+        "section": "01  设备绑定",
+        "quote": "星埠学生平板须在首次使用时连接校内课程站，绑定学号并完整下载课包。完成后可脱离校园网络练习。"
+      },
+      {
+        "document_id": "D15",
+        "page": null,
+        "section": "08  回传条件",
+        "quote": "平板重新连上校内课程站时自动回传本地作答，无需学校接入公网。普通家庭网络无法直连该站。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R37",
+    "category": "多文档对比",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "知汀隐藏作者姓名，书屿显示作者姓名。",
+    "missing_information": null,
+    "expected_documents": [
+      "D13",
+      "D14"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D13",
+        "page": 1,
+        "section": "03  身份可见性",
+        "quote": "学生端隐藏作者与评阅者姓名，授课教师在后台仍能查看两者的真实身份。"
+      },
+      {
+        "document_id": "D14",
+        "page": null,
+        "section": "01  身份显示",
+        "quote": "书屿向评阅者显示作者姓名，向作者隐藏评阅者姓名。教师可以看到双方姓名。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R38",
+    "category": "多文档对比",
+    "topic": "课程与互评",
+    "answerable": true,
+    "reference_answer": "星埠完成绑定和下载后可离校练习，墨林须持续连接校内主机。",
+    "missing_information": null,
+    "expected_documents": [
+      "D15",
+      "D16"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D15",
+        "page": null,
+        "section": "01  设备绑定",
+        "quote": "星埠学生平板须在首次使用时连接校内课程站，绑定学号并完整下载课包。完成后可脱离校园网络练习。"
+      },
+      {
+        "document_id": "D16",
+        "page": null,
+        "section": "01  本地连接",
+        "quote": "墨林的平板每次打开课程和答题都须与校内主机保持局域网连接，学校可以不接入公网。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R39",
+    "category": "无答案",
+    "topic": "课程与互评",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "72 小时是学生的申诉期限，未给出负责人答复时限。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D14",
+      "page": null,
+      "section": "03  申诉期限",
+      "quote": "学生可在结果公布后 72 小时内对某一条评语提出申诉，课程负责人负责复核。"
+    }
+  },
+  {
+    "id": "R40",
+    "category": "无答案",
+    "topic": "课程与互评",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "资料提及导出备份，未说明是否有家长微信小程序或相应同步能力。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D16",
+      "page": null,
+      "section": "03  成绩备份",
+      "quote": "管理员可将班级成绩导出到移动存储设备。导出的文件包含学生编号、课程名称和最近同步时间。"
+    }
+  },
+  {
+    "id": "R41",
+    "category": "精确匹配",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "MON-530。",
+    "missing_information": null,
+    "expected_documents": [
+      "D17"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D17",
+        "page": 1,
+        "section": "02  事件标识",
+        "quote": "事件 MON-503 表示站点连续返回服务不可用响应，MON-530 表示监控节点与目标站点建立连接失败。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R42",
+    "category": "精确匹配",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "无需下载，继续使用已有规则。",
+    "missing_information": null,
+    "expected_documents": [
+      "D20"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D20",
+        "page": null,
+        "section": "01  刷新事件",
+        "quote": "FLAG-204 表示客户端配置已是最新，无需重新下载。FLAG-240 表示当前环境没有发布过配置。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R43",
+    "category": "语义改写",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "不会。个人免打扰只暂停本人的推送。",
+    "missing_information": null,
+    "expected_documents": [
+      "D18"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D18",
+        "page": null,
+        "section": "03  个人静音",
+        "quote": "成员开启个人免打扰后，只有本人的推送暂停，其他组员仍按各自设置接收通知。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R44",
+    "category": "语义改写",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "不用，关闭总开关，客户端读取到新配置后恢复原功能。",
+    "missing_information": null,
+    "expected_documents": [
+      "D19"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D19",
+        "page": null,
+        "section": "04  紧急关闭",
+        "quote": "关闭总开关后，新读取到配置的客户端立即回到原有功能，不需要重新构建应用。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R45",
+    "category": "跨段推理",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "09:04。每隔 2 分钟一次，第 3 次连续失败触发。",
+    "missing_information": null,
+    "expected_documents": [
+      "D17"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D17",
+        "page": 1,
+        "section": "01  探测间隔",
+        "quote": "白栈标准站点每隔 2 分钟探测一次。计时以探测开始时刻为准，前一次请求的耗时不改变下一次计划。"
+      },
+      {
+        "document_id": "D17",
+        "page": 2,
+        "section": "08  告警触发",
+        "quote": "标准站点在第 3 次连续失败的探测结束时发出首次故障通知。中途一旦成功就清零失败计数。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R46",
+    "category": "跨段推理",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "看不到。账号跨设备仍是 20 号桶，必须严格小于 20 才能进入。",
+    "missing_information": null,
+    "expected_documents": [
+      "D19"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D19",
+        "page": null,
+        "section": "01  百分比分组",
+        "quote": "橙帆先用账号编号为每个账号分配 0 到 99 的固定整数桶号。同一账号跨设备登录时沿用原桶号。"
+      },
+      {
+        "document_id": "D19",
+        "page": null,
+        "section": "08  开放边界",
+        "quote": "开放比例为 N% 时，仅桶号严格小于 N 的账号进入普通开放范围。桶号等于 N 时不开放。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R47",
+    "category": "多文档对比",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "白栈继续探测并保留结果，蓝栈停止主动探测。",
+    "missing_information": null,
+    "expected_documents": [
+      "D17",
+      "D18"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D17",
+        "page": 1,
+        "section": "04  维护窗口",
+        "quote": "维护期间探测照常执行并保留结果，系统暂停向值班组发送新告警通知。"
+      },
+      {
+        "document_id": "D18",
+        "page": null,
+        "section": "01  维护计划",
+        "quote": "蓝栈进入维护窗口后停止所有主动探测，窗口结束时立即恢复探测。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R48",
+    "category": "多文档对比",
+    "topic": "开发工具与发布",
+    "answerable": true,
+    "reference_answer": "橙帆按账号固定分组，跨设备相同。青帆按安装标识，结果可能不同。",
+    "missing_information": null,
+    "expected_documents": [
+      "D19",
+      "D20"
+    ],
+    "required_evidence": [
+      {
+        "document_id": "D19",
+        "page": null,
+        "section": "01  百分比分组",
+        "quote": "橙帆先用账号编号为每个账号分配 0 到 99 的固定整数桶号。同一账号跨设备登录时沿用原桶号。"
+      },
+      {
+        "document_id": "D20",
+        "page": null,
+        "section": "02  分组依据",
+        "quote": "青帆按设备安装标识固定分组。一个人登录两台设备可能得到不同结果。"
+      }
+    ],
+    "near_miss_for_review": null
+  },
+  {
+    "id": "R49",
+    "category": "无答案",
+    "topic": "开发工具与发布",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "只有探测间隔与触发条件，没有单次请求的超时阈值。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D17",
+      "page": 1,
+      "section": "01  探测间隔",
+      "quote": "白栈标准站点每隔 2 分钟探测一次。计时以探测开始时刻为准，前一次请求的耗时不改变下一次计划。"
+    }
+  },
+  {
+    "id": "R50",
+    "category": "无答案",
+    "topic": "开发工具与发布",
+    "answerable": false,
+    "reference_answer": null,
+    "missing_information": "说明了恢复连接后检查版本，没有周期轮询秒数。",
+    "expected_documents": [],
+    "required_evidence": [],
+    "near_miss_for_review": {
+      "document_id": "D20",
+      "page": null,
+      "section": "03  本地回退",
+      "quote": "客户端暂时拿不到服务器配置时，优先使用上一次成功下载的规则。设备从来没同步成功时，则读取应用内置默认值。"
+    }
+  }
+]

@@ -20,6 +20,7 @@ const cancelButton = document.querySelector('#cancel-task');
 const systemStatus = document.querySelector('#system-status');
 const taskHistory = document.querySelector('#task-history');
 const errorLabels = {
+  knowledge_unavailable: '会话资料不可用',
   model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
   database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
   task_timeout: '任务超时', unknown_error: '未知错误',
@@ -36,6 +37,7 @@ function setThinking(active) {
 
 function resetWorkspace() {
   viewVersion += 1;
+  resetDocuments();
   taskFinished = true;
   clearTimeout(reconnectTimer);
   socket?.close();
@@ -321,6 +323,7 @@ function showNotice(message) {
 async function openSession(session) {
   resetWorkspace();
   activeSessionId = session.id;
+  refreshDocuments();
   const version = viewVersion;
   document.querySelector('#session-current').textContent = `当前会话 · ${session.title}`;
   loadSessions();
@@ -384,7 +387,7 @@ async function openSession(session) {
 async function classifyMessage(sessionId, content) {
   const response = await fetch(`${API}/api/sessions/${sessionId}/intent`, {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({content}),
+    body: JSON.stringify({content, source_mode:scopeMode.value}),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.detail || '无法判断消息意图');
@@ -394,7 +397,8 @@ async function classifyMessage(sessionId, content) {
 async function sendMessage(sessionId, content, intent) {
   const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, clarify_intent: intent === 'clarify' }),
+    body: JSON.stringify({ content, clarify_intent: intent === 'clarify',
+      ...(intent === 'document' ? requestScope('documents') : intent === 'follow_up' ? requestScope() : {}) }),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.detail || `请求失败：HTTP ${response.status}`);
@@ -405,6 +409,7 @@ async function startResearch(sessionId, productIdea, targetMarket, version) {
   const response = await fetch(`${API}/api/sessions/${sessionId}/tasks`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      ...requestScope(),
       idea: productIdea,
       target_market: targetMarket,
       research_focus: researchFocus.value.trim(),
@@ -561,12 +566,17 @@ async function refreshSystemStatus() {
       ['chat_model', '聊天模型', 'configured'],
       ['tavily', 'Tavily', 'configured'],
       ['embedding_model', '嵌入模型', 'configured'],
+      ['rerank_model', '重排模型', 'configured'],
       ['postgres', 'PostgreSQL', 'healthy'],
       ['redis', 'Redis', 'healthy'],
     ];
     systemStatus.replaceChildren(...labels.map(([key, label, property]) => {
       const item = document.createElement('span');
-      item.textContent = `${label}${status[key][property] ? (property === 'configured' ? '已配置' : '正常') : (property === 'configured' ? '未配置' : '不可用')}`;
+      const configured = status[key]?.[property];
+      const state = property === 'configured'
+        ? (configured ? '已配置' : '未配置')
+        : (configured ? '正常' : '不可用');
+      item.textContent = label + (status[key]?.enabled === false ? '已关闭' : state);
       return item;
     }));
   } catch {
@@ -609,21 +619,12 @@ form.addEventListener('submit', async (event) => {
   button.disabled = true; button.textContent = '正在创建研究…';
   error.textContent = '';
   try {
-    if (!activeSessionId) {
-      const created = await fetch(`${API}/api/sessions`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: productIdea.slice(0, 60) }),
-      });
-      if (!created.ok) throw new Error(`创建会话失败：HTTP ${created.status}`);
-      const createdSession = await created.json();
-      if (version !== viewVersion) { loadSessions(); return; }
-      activeSessionId = createdSession.id;
-      document.querySelector('#session-current').textContent = `当前会话 · ${productIdea.slice(0, 60)}`;
-      loadSessions();
-    }
-    const sessionId = activeSessionId;
+    if (upload.disabled) throw new Error('请等待上传完成。');
+    const sessionId = await ensureSession(productIdea, version);
+    if (version !== viewVersion) return;
     button.textContent = '正在判断消息意图…';
-    const intent = await classifyMessage(sessionId, productIdea);
+    const intent = event.submitter?.id === 'ask-documents' ? 'document'
+      : await classifyMessage(sessionId, productIdea);
     if (version !== viewVersion) return;
     if (intent === 'research') {
       await startResearch(sessionId, productIdea, market.value.trim(), version);
@@ -648,7 +649,7 @@ form.addEventListener('submit', async (event) => {
     }
   } catch (cause) {
     error.textContent = cause.message;
-    document.querySelector('#progress-intro').textContent = '无法连接后端服务，请确认 API 和 worker 已启动。';
+    document.querySelector('#progress-intro').textContent = cause.message;
   } finally { button.disabled = false; button.innerHTML = '发送 <span aria-hidden="true">↗</span>'; }
 });
 

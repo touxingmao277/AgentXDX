@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app import config
 from backend.app.agents import schemas, structured
-from backend.app.orchestration import graph, search_quality, web_search
+from backend.app.orchestration import citations, graph, review, search_quality, web_search
 from evals import fixtures_v2, storage
 from evals.execution import environment, execute
 from evals.metrics import grade, summarize
@@ -50,12 +50,21 @@ def price_for(model):
 def version(settings):
     return {
         "dataset": storage.DATA_HASH,
-        "scoring": 2,
+        "scoring": 3,
         "search_settings": web_search.settings_snapshot(),
         "prompt_hash": storage.digest(
             [
                 Path(m.__file__).read_text(encoding="utf-8")
-                for m in (schemas, graph, structured, web_search, search_quality, fixtures_v2)
+                for m in (
+                    schemas,
+                    graph,
+                    structured,
+                    web_search,
+                    search_quality,
+                    fixtures_v2,
+                    citations,
+                    review,
+                )
             ]
         ),
         "model": settings.openai_model,
@@ -149,10 +158,10 @@ async def start(args):
     url = settings.mcp_server_url
     if url == "http://mcp:8001/mcp":
         url = "http://127.0.0.1:8001/mcp"  # 命令行在宿主机运行
-    if args.prepare_fixtures or args.retry_fixtures:
+    if args.prepare_fixtures or args.retry_fixtures or args.prepare_and_replay:
         if not settings.openai_model or not settings.openai_api_key:
             raise ValueError("请先配置 OPENAI_MODEL 和 OPENAI_API_KEY")
-        return await fixtures_v2.collect(
+        status, version_id = await fixtures_v2.collect(
             FIXTURES,
             dataset,
             select_cases(args, dataset),
@@ -160,6 +169,10 @@ async def start(args):
             url,
             args.retry_fixtures,
         )
+        if status or not args.prepare_and_replay:
+            return status
+        args.mode = "replay"
+        args.fixtures = version_id
     run, fixtures = prepare(args, dataset, settings)
     reference = storage.load_run(run["baseline"]) if run["baseline"] else None
     directory = storage.run_dir(run["id"])
@@ -227,6 +240,8 @@ async def start(args):
         f"成功 {summary['successes']}/{count} · 有效任务 {summary['valid']} · "
         f"资料异常 {summary['fixture_errors']} · {directory / 'report.md'}"
     )
+    if run["complete"] and not summary["fixture_errors"] and summary["successes"]:
+        print(f"检查报告后可手动设置基线 · uv run python -m evals.runner --baseline {run['id']}")
     return 0 if all(row["ok"] for row in rows.values()) else 1
 
 
@@ -234,6 +249,11 @@ def parser():
     cli = argparse.ArgumentParser(description="AgentD 手动评测（live 和 replay 均会调用模型）")
     action = cli.add_mutually_exclusive_group(required=True)
     action.add_argument("--prepare-fixtures", action="store_true", help="联网采集独立 V2 固定资料")
+    action.add_argument(
+        "--prepare-and-replay",
+        action="store_true",
+        help="采集全部 30 题，校验后用本次新版本运行 Replay，不自动设基线",
+    )
     action.add_argument("--check-fixtures", metavar="VERSION", help="离线检查 V2 资料")
     action.add_argument("--refine-fixtures", metavar="VERSION", help="离线清洗已有快照并生成新版本")
     action.add_argument("--retry-fixtures", metavar="VERSION", help="重采异常题并生成新版本")
@@ -257,7 +277,7 @@ def main(argv=None):
     args = cli.parse_args(argv)
     if args.fixtures and args.mode != "replay":
         cli.error("--fixtures 仅用于新建 replay")
-    if (not args.mode and args.concurrency) or (
+    if (not (args.mode or args.prepare_and_replay) and args.concurrency) or (
         not (args.mode or args.prepare_fixtures) and (args.limit or args.cases)
     ):
         cli.error("续跑与历史管理不能修改题目或并发数")
@@ -281,6 +301,10 @@ def main(argv=None):
                 )
         elif args.baseline:
             run = storage.load_run(args.baseline)
+            if run["mode"] == "replay" and run.get("fixtures_format") == 2:
+                manifest, _, errors = fixtures_v2.load(FIXTURES, run["fixtures"])
+                if errors or manifest["hash"] != run["fixtures_hash"]:
+                    raise ValueError("固定资料与评测运行不一致或已损坏，无法设为基线")
             storage.promote(run)
             print("已设置基线", run["mode"], run["id"])
         elif args.compare:
@@ -291,7 +315,11 @@ def main(argv=None):
         else:
             return asyncio.run(start(args))
     except KeyboardInterrupt:
-        if args.prepare_fixtures or args.retry_fixtures:
+        if (
+            args.prepare_fixtures
+            or args.retry_fixtures
+            or (args.prepare_and_replay and not args.mode)
+        ):
             print("采集中断。使用 --retry-fixtures 版本号 重采未完成题。")
             return 130
         print("评测已中断，已完成题目保留。使用 --resume 运行编号 继续。")

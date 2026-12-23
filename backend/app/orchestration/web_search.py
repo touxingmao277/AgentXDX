@@ -17,12 +17,13 @@ from backend.app.orchestration.search_quality import (
     keywords,
     match_score,
     names,
+    relevant,
     resolve_name,
     vendor_domain,
     within,
 )
 
-STRATEGY = 3
+STRATEGY = 4
 GRADES = ("A", "B", "C", "D", "unknown")
 
 
@@ -36,7 +37,7 @@ def settings_snapshot():
     )
 
 
-def normalize_url(value):
+def normalize_url(value, *, legacy=False):
     try:
         url = urlsplit(str(value).strip())
         if url.scheme not in {"https", "http"} or not url.hostname or url.username:
@@ -47,7 +48,9 @@ def normalize_url(value):
         args = sorted(
             (k, v)
             for k, v in parse_qsl(url.query, keep_blank_values=True)
-            if not k.lower().startswith("utm_") and k not in {"gclid", "fbclid", "spm"}
+            if not k.lower().startswith("utm_")
+            and k not in {"gclid", "fbclid", "spm"}
+            and (legacy or k.lower() not in {"gclid", "fbclid", "spm", "tw_sclue"})
         )
         return urlunsplit((url.scheme, host, url.path.rstrip("/"), urlencode(args), ""))
     except ValueError:
@@ -104,6 +107,10 @@ def page_key(row):
     url = urlsplit(normalize_url(row["url"]))
     # 工具目录常在 /blog/tool/... 和 /tool/... 重复发布同一产品。
     path = re.sub(r"^/blog/(?=tools?/)", "/", url.path)
+    # 文章详情的标签页与语言入口可复用同一文章 ID，保留其他 URL 的业务参数。
+    params = dict(parse_qsl(url.query))
+    if re.fullmatch(r"/(?:[a-z]{2}/)?article", path) and params.get("id"):
+        return (url.netloc.removeprefix("www."), "/article", params["id"])
     return (url.netloc.removeprefix("www."), path, url.query)
 
 
@@ -127,7 +134,7 @@ def select_unique(rows, limit, previous=()):
     return result
 
 
-def rank(groups, limit, focus, previous=(), *, questions=None):
+def rank(groups, limit, focus, previous=(), *, questions=None, reserve=False):
     chars = get_settings().web_snippet_chars
     # 先选段再排序，防止保留的摘录丢失用于排序的证据。
     prepared = []
@@ -138,7 +145,12 @@ def rank(groups, limit, focus, previous=(), *, questions=None):
 
         def score(item):
             overlap = len(terms & keywords(item["title"] + " " + item["snippet"]))
-            return (GRADES.index(item["grade"]), item["subject"] == "section", -overlap)
+            return (
+                not item["_on_topic"],
+                GRADES.index(item["grade"]),
+                item["subject"] == "section",
+                -overlap,
+            )
 
         for row in group:
             snippet = excerpt(row["snippet"], topic, chars, row["competitor"])
@@ -148,14 +160,30 @@ def rank(groups, limit, focus, previous=(), *, questions=None):
                 continue
             if row["page_type"] == "directory" and terms and not terms & keywords(snippet):
                 continue
-            rows.append({**row, "snippet": snippet})
+            selected = {**row, "snippet": snippet}
+            matched = relevant(selected, topic)
+            if reserve and not matched and not relevant(selected, focus):
+                continue
+            if (
+                not matched
+                and not questions
+                and row["page_type"] in {"marketing", "article", "other", "blog", "comparison"}
+            ):
+                if re.search(r"/(?:privacy|terms|legal)(?:[./_-]|$)", row["url"], re.I):
+                    continue
+            rows.append({**selected, "_on_topic": matched})
+        if not questions and any(r["_on_topic"] for r in rows):
+            rows = [r for r in rows if r["_on_topic"]]
         # 同级来源优先覆盖不同站点，不能让目录页挤掉第二篇厂商帮助文档。
         seen, primary, more = set(), [], []
         for row in sorted(rows, key=score):
             host = page_key(row)[0]
             (more if host in seen else primary).append(row)
             seen.add(host)
-        prepared.append(sorted(primary + more, key=lambda r: GRADES.index(r["grade"])))
+        ordered = sorted(primary + more, key=lambda r: score(r)[:2])
+        for r in ordered:
+            r.pop("_on_topic")
+        prepared.append(ordered)
     balanced = (x for batch in zip_longest(*prepared) for x in batch if x)
     return select_unique(balanced, limit, previous)
 
@@ -288,7 +316,7 @@ class LiveSearch:
                 "name 使用产品原名，aliases 仅填摘录中出现的明确同义产品名或空列表，"
                 "禁止填写通用类别。"
                 "official_domain 仅填确信属于厂商的域名，无法确定时填空串，禁止填导航站或社区。"
-                "evidence_focus 只填一个最需核实的具体功能或限制关键词，避免泛泛罗列。"
+                "evidence_focus 只填与研究重点直接相关的关键动作和对象，避免泛泛罗列。"
                 f"\n需求：{query}\n网页摘录：{evidence}",
             )
             texts = [compact(t + " " + s) for t, _, s in evidence]
@@ -335,14 +363,16 @@ class LiveSearch:
         self.first = first
         return self.first
 
-    async def supplement(self, requests, previous, *, preparing=False):
+    async def supplement(self, requests, previous, *, preparing=False, focus=""):
         candidates = [
             resolve_name(r.competitor, self.candidates) or Candidate(name=r.competitor)
             for r in requests[:3]
         ]
         groups = await parallel_search(
             [
-                self.lookup(f"{c.name} 官方文档 {r.question}", 4, c, revision=True)
+                self.lookup(
+                    f"{c.name} 官方文档 {r.question} 操作步骤 使用限制", 4, c, revision=True
+                )
                 for c, r in zip(candidates, requests)
             ]
         )
@@ -353,9 +383,10 @@ class LiveSearch:
         return rank(
             groups,
             get_settings().web_revision_limit,
-            " ".join(req.question for req in requests),
+            focus or " ".join(topics),
             previous,
             questions=topics,
+            reserve=preparing,
         )
 
     async def sources(self, state, ask, requests):

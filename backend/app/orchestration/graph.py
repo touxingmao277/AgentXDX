@@ -13,12 +13,13 @@ from backend.app.agents.schemas import (
     ProductProposal,
     ResearchFindings,
     ResearchReport,
-    evidence_ids,
 )
 from backend.app.agents.structured import invoke_structured
 from backend.app.application.task_errors import KnowledgeError, TaskCancelled, TavilySearchError
 from backend.app.config import StructuredOutputMethod
 from backend.app.knowledge.evidence import GUARD, number_sources, reference
+from backend.app.orchestration.citations import context, unique_gaps, verify
+from backend.app.orchestration.review import RESEARCH_FIELDS, before_revision, enforce
 from backend.app.orchestration.web_search import supplemental_requests
 
 SearchFunction = Callable[..., Awaitable[tuple[list[dict], list[str]]]]
@@ -39,6 +40,10 @@ class ResearchState(TypedDict, total=False):
     revision_request: str
     markdown: str
     research_focus: str
+    research_checks: list[dict]
+    analysis_checks: list[dict]
+    before_revision: dict
+    revision_stopped: bool
 
 
 async def _ensure_not_cancelled(check_cancelled: Callable[[], Awaitable[bool]] | None) -> None:
@@ -83,8 +88,9 @@ def _render_markdown(report: ResearchReport) -> str:
     lines.extend(f"- {item}" for item in report.product_proposal.assumptions)
     lines.extend(["", "## 质疑与证据缺口"])
     concerns = report.critique.concerns + report.critique.unsupported_claims
-    lines.extend(f"- {item}" for item in concerns)
-    lines.extend(f"- {item}" for item in report.limitations)
+    if not report.critique.approved:
+        lines.append("**审核未通过，下列问题仍需核实。**")
+    lines.extend(f"- {item}" for item in unique_gaps(concerns + report.limitations))
     lines.extend(["", "## 来源"])
     lines.extend(reference(item) for item in report.sources)
     return "\n".join(lines).strip() + "\n"
@@ -114,7 +120,15 @@ def build_research_graph(
             if state.get(field):
                 query += f" {state[field]}"
         requests = []
-        if state.get("revision_request"):
+        edit_only = bool(
+            state.get("revision_request")
+            and not state.get("critique", {}).get("search_requests")
+            and (
+                RESEARCH_FIELDS.search(state["revision_request"])
+                or state["revision_request"].startswith("删除或收窄")
+            )
+        )
+        if state.get("revision_request") and not edit_only:
             await progress("research", "根据审核意见补充搜索资料")
             query += f" {state['revision_request']}"
             if source_mode != "documents":
@@ -154,12 +168,25 @@ def build_research_graph(
 
         if source_mode != "web":
             await progress("research", "正在检索勾选的会话资料")
-        results, hits = await asyncio.gather(web(), local())
+        results, hits = ([], []) if edit_only else await asyncio.gather(web(), local())
         if source_mode != "web":
             await progress("research", f"本轮检索获得 {len(hits)} 条文档摘录")
         for warning in warnings:
             await progress("research", warning)
         sources = number_sources(state.get("sources", []), results, hits)
+        if (
+            state.get("revision_request")
+            and not edit_only
+            and len(sources) == len(state.get("sources", []))
+        ):
+            await progress("research", "没有新增证据，记录缺口并停止重复生成")
+            findings = ResearchFindings.model_validate(state["findings"])
+            findings.evidence_gaps = unique_gaps(
+                findings.evidence_gaps
+                + warnings
+                + ["本轮未获得新增证据，已停止返工，未核实的断言不能作为结论。"]
+            )
+            return {"findings": _json(findings), "revision_stopped": True}
         if not sources and source_mode != "web":
             raise KnowledgeError("，".join(warnings) or "资料不足，无法生成研究报告")
         await progress("research", f"搜索完成，找到 {len(sources)} 条资料，正在识别竞品")
@@ -167,26 +194,24 @@ def build_research_graph(
             guard + "你是竞品研究员。只根据给定搜索资料识别最多三款竞品。不得补造事实；"
             "概览、目标用户、每个功能和差异点各用一条独立的 text 陈述，分别填入自己的 "
             "source_ids，不能只给竞品整体引用。资料不足请列入 evidence_gaps。\n"
+            'overview 和 target_users 都必须分别输出 {"text":"摘录中可核实的一项陈述",'
+            '"source_ids":["S1"]} 结构，编号使用本产品的真实证据。禁止字符串简写。'
+            "每项只写一个短事实，尽量沿用原文，保留数字的条件。不得跨产品或跨模块拼接。"
+            "没有依据时写资料未披露且引用留空，目标用户推断放入缺口。"
             "origin 表示来源主体，vendor_candidate 表示候选厂商域名，page_type 表示页面类型。"
             "A 为候选厂商功能资料，B 为机构或白皮书，C 为文章、营销或测评，D 为社区。"
             "section 只代表页面中与该产品有关的小节。产品限制与定价优先核对帮助文档及价格页。"
             "仍须核对原文，不能将测评意见当作产品事实。无证据的内容保留缺口，禁止推断。\n"
             f"审核要求：{state.get('revision_request', '')}\n检索缺口：{warnings}\n"
             f"产品想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
-            f"搜索资料：{sources}"
+            f"研究重点：{state.get('research_focus', '')}\n"
+            f"搜索资料：{context(sources, query)}"
         )
         findings = await ask(ResearchFindings, prompt)
         await progress("research", f"已整理 {len(findings.competitors)} 款候选竞品及来源")
         findings.evidence_gaps.extend(warnings)
-        valid_ids = evidence_ids(sources)
-        for competitor in findings.competitors:
-            for fact in competitor.facts():
-                fact.source_ids = [key for key in fact.source_ids if key in valid_ids]
-            refs = competitor.source_ids + [s for f in competitor.facts() for s in f.source_ids]
-            competitor.source_ids = list(dict.fromkeys(s for s in refs if s in valid_ids))
-            if any(not f.source_ids for f in competitor.facts()):
-                findings.evidence_gaps.append(f"{competitor.name} 部分事实缺少可核对的来源")
-        return {"sources": sources, "findings": _json(findings)}
+        checks = verify(findings, sources)
+        return {"sources": sources, "findings": _json(findings), "research_checks": checks}
 
     async def analyze(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
@@ -195,17 +220,16 @@ def build_research_graph(
             CompetitorAnalysis,
             guard + "你是产品分析师。comparison 中每项写一条包含竞品名的比较事实 text 和对应 "
             "source_ids。分析判断放在 market_patterns 和 opportunities，证据不足列入缺口。\n"
+            "每项只比较一个产品的一项能力，禁止将待核实、无引用的描述当作事实。"
             f"想法：{state['idea']}\n"
             f"竞品：{state.get('findings', {})}\n"
             f"研究重点：{state.get('research_focus', '')}\n"
-            f"来源：{state.get('sources', [])}"
+            f"来源：{context(state['sources'], state['idea'], state['findings'])}"
             f"\n审核意见：{state.get('revision_request', '')}",
         )
         await progress("analysis", "竞品对比已整理，正在交给产品 Agent")
-        valid_ids = evidence_ids(state.get("sources", []))
-        for fact in result.comparison:
-            fact.source_ids = [key for key in fact.source_ids if key in valid_ids]
-        return {"analysis": _json(result)}
+        checks = verify(result, state["sources"], state["findings"]["competitors"])
+        return {"analysis": _json(result), "analysis_checks": checks}
 
     async def propose(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
@@ -225,6 +249,7 @@ def build_research_graph(
     async def critique(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
         await progress("critique", "正在检查来源与未验证假设")
+        evidence = context(state["sources"], state["idea"], state["findings"], state["analysis"])
         result = await ask(
             Critique,
             guard + "你是严格的证据审查者。逐条核对竞品及比较事实的来源编号与对应摘录，"
@@ -232,14 +257,20 @@ def build_research_graph(
             "冲突和资料缺口。只有发现会影响核心结论、且能具体修复的问题才建议返工；"
             "尚需访谈验证的假设或无法解决的资料缺口直接列出，不应触发返工。"
             "revision_target 只能是 none、research、analysis、product；"
-            "research 表示必须针对关键事实补充搜索；analysis 或 product 表示基于已有资料定向修改。"
-            "若要求 research，给出最多三条 search_requests，逐条写明竞品原名 competitor 和"
+            "改竞品概览、用户、功能、差异点回 research，改比较回 analysis，改方案回 product。"
+            "只在需要新证据时给出最多三条 search_requests。每条只问一个动作和对象，"
+            "不引入需求未指定的厂商或型号，不把建议的 MVP 当成竞品已实现的功能。"
+            "unsupported_claims 只列必须移除的事实原句。普通限制写 concerns。"
+            "通过时不得有未处理的断言或修改请求。逐条写明竞品原名 competitor 和"
             "可检索的具体问题 question。其他情况返回空列表。"
             "需要返工时提供具体 revision_request，否则设为 none。\n"
-            f"来源：{state.get('sources', [])}\n竞品：{state.get('findings', {})}\n"
+            f"上轮要求：{state.get('revision_request', '')}\n"
+            f"来源：{evidence}\n"
+            f"竞品：{state.get('findings', {})}\n"
             f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}",
         )
         await progress("critique", "来源检查完成，正在判断是否需要补充资料")
+        enforce(result, state)
         if observe:
             observe("critique", _json(result))
         return {"critique": _json(result)}
@@ -265,6 +296,7 @@ def build_research_graph(
         await progress(target, f"审核发现需要修正：{request[:160]}")
         return {
             "retry_count": state.get("retry_count", 0) + 1,
+            "before_revision": before_revision(state),
             "revision_request": state.get("critique", {}).get("revision_request", "补充缺失来源"),
         }
 
@@ -288,7 +320,9 @@ def build_research_graph(
             product_proposal=proposal,
             critique=critique_result,
             sources=state.get("sources", []),
-            limitations=findings.evidence_gaps + analysis.evidence_gaps,
+            limitations=unique_gaps(findings.evidence_gaps + analysis.evidence_gaps),
+            citation_checks=state.get("research_checks", []) + state.get("analysis_checks", []),
+            revision_stopped=state.get("revision_stopped", False),
         )
         return {"report": _json(report_model), "markdown": _render_markdown(report_model)}
 
@@ -300,7 +334,11 @@ def build_research_graph(
     graph.add_node("revise", revise)
     graph.add_node("report", report)
     graph.add_edge(START, "research")
-    graph.add_edge("research", "analysis")
+    graph.add_conditional_edges(
+        "research",
+        lambda state: "report" if state.get("revision_stopped") else "analysis",
+        {"report": "report", "analysis": "analysis"},
+    )
     graph.add_edge("analysis", "product")
     graph.add_edge("product", "critique")
     graph.add_conditional_edges(

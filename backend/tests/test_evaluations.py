@@ -264,7 +264,9 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         seen.append(query)
         page = "extra" if "官方文档" in query else "info" if "官网" in query else "first"
         snippet = (
-            "本地录音上传时长上限为十分钟" if "本地录音上传时长上限" in query else f"证据 {page}"
+            "本地录音上传时长上限为十分钟"
+            if "本地录音上传时长上限" in query
+            else f"介绍 · 具备功能 · 证据 {page}"
         )
         return [{"title": "A", "url": f"https://example.org/{page}", "snippet": snippet}]
 
@@ -368,25 +370,29 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
     monkeypatch.setattr(research, "_search_with_mcp", fake_search)
     parse = runner.parser().parse_args
     seen.clear()
-    assert await runner.start(parse(["--prepare-fixtures"])) == 0
-    assert len(seen) == 90
-    seen.clear()
     for mode in ("live", "replay"):
-        assert await runner.start(parse(["--mode", mode, "--concurrency", "4"])) == 0
+        seen.clear()
+        action = ["--mode", "live"] if mode == "live" else ["--prepare-and-replay"]
+        assert await runner.start(parse([*action, "--concurrency", "4"])) == 0
         runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
         full = next(run for run in runs if run["mode"] == mode)
         assert full["complete"] and full["summary"]["successes"] == 30
-        assert full["summary"]["tokens"] == 30 * (990 if mode == "live" else 880)
+        assert full["summary"]["tokens"] == 30 * (990 if mode == "live" else 440)
         assert full["summary"]["search_count"] == (90 if mode == "live" else 0)
         if mode == "replay":
+            manifest, _, errors = runner.fixtures_v2.load(runner.FIXTURES, full["fixtures"])
+            assert not errors and manifest["search_count"] == 90
+            assert full["fixtures_hash"] == manifest["hash"] and full["baseline"] is None
             first = full["rows"]["case_001"]
             assert first["searches"]["revision"]["results"] == []
             assert any("固定资料未匹配到" in gap for gap in first["report"]["limitations"])
             assert [s["id"] for s in first["report"]["sources"]] == ["S1", "S2"]
             assert full["summary"]["fixture_errors"] == 0
+            assert full["summary"]["revision_stopped"] == 30
+            assert full["summary"]["review_pass"] == 0
         assert full["summary"]["coverage"] == pytest.approx(2 / 3)
         assert len(seen) == 90
-        storage.promote(full)
+        assert runner.main(["--baseline", full["id"]]) == 0
     assert await runner.start(parse(["--mode", "replay", "--cases", "case_002"])) == 0
     runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
     partial = next(run for run in runs if not run["complete"])

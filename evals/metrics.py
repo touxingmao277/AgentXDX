@@ -1,4 +1,4 @@
-"""评分规则 V2。资料异常单列，所有实际调用仍计入用量与成本。"""
+"""评分规则 V3。单独统计原始引用归属、修正后覆盖和局部证据支持。"""
 
 from collections import Counter
 
@@ -63,6 +63,18 @@ def grade(row):
             facts[key] = facts.get(key, False) or bool(valid.intersection(fact.source_ids))
     covered = sum(facts.values())
     row.update(ok=True, covered=covered, facts=len(facts), coverage=ratio(covered, len(facts)))
+    checks = report.citation_checks
+    row["citations"] = dict(
+        total=len(checks),
+        supported=sum(c["supported"] for c in checks),
+        checked=sum(c["checked"] for c in checks),
+        wrong=sum(len(c["wrong"]) for c in checks),
+        invalid=sum(len(c["invalid"]) for c in checks),
+        missing=sum(not c["original"] for c in checks),
+        weak=sum(len(c["weak"]) for c in checks),
+        recovered=sum(bool(c["recovered"]) for c in checks),
+    )
+    row["revision_stopped"] = report.revision_stopped
     return row
 
 
@@ -74,6 +86,9 @@ def summarize(rows):
     revised = [r for r in reviews if r["revisions"]]
     covered = sum(r["covered"] for r in good)
     facts = sum(r["facts"] for r in good)
+    citations = Counter()
+    for r in good:
+        citations.update(r.get("citations", {}))
     calls = [c for r in rows for c in r["calls"]]
     sources = [
         s
@@ -115,6 +130,10 @@ def summarize(rows):
         "covered": covered,
         "facts": facts,
         "coverage": ratio(covered, facts),
+        "citations": dict(citations),
+        "ownership": ratio(citations["checked"] - citations["wrong"], citations["checked"]),
+        "support": ratio(citations["supported"], citations["total"]),
+        "revision_stopped": sum(bool(r.get("revision_stopped")) for r in good),
         "no_facts": sum(not r["facts"] for r in good),
         "reviewed": len(reviews),
         "revised": len(revised),

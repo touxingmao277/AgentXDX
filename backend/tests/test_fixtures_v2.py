@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
@@ -25,7 +26,8 @@ def sandbox(monkeypatch, tmp_path):
             dict(
                 title="甲产品 官方帮助",
                 url="https://vendor.test/" + key,
-                snippet="甲产品 " + ("可上传音频" if key == "upload" else key),
+                snippet="甲产品 "
+                + ("可上传音频，支持中文转写和发票识别" if key == "upload" else key),
             )
         ]
 
@@ -40,6 +42,62 @@ def sandbox(monkeypatch, tmp_path):
 
 async def run(*args):
     return await runner.start(runner.parser().parse_args(args))
+
+
+async def test_combined_action_pins_new_version_and_requires_manual_baseline(sandbox, monkeypatch):
+    from backend.tests.test_evaluations import fake_row
+
+    @asynccontextmanager
+    async def offline():
+        yield None
+
+    async def execute(env, case, fixed, url, price):
+        assert fixed["id"] == case["id"] and fixed["research"]
+        return fake_row(case)
+
+    monkeypatch.setattr(runner, "environment", offline)
+    monkeypatch.setattr(runner, "execute", execute)
+    assert await run("--prepare-fixtures", "--limit", "1") == 0
+    storage.save(runner.FIXTURES / "default_v2.json", {"id": "v1"})
+    assert await run("--prepare-and-replay", "--concurrency", "2") == 0
+    result = storage.read(next(storage.RESULTS.glob("*/result.json")))
+    assert result["fixtures"] == "v2" and result["mode"] == "replay" and result["complete"]
+    assert result["scoring"] == 3 and len(result["rows"]) == 30
+    assert not storage.baseline(result)
+    assert runner.main(["--baseline", result["id"]]) == 0
+    assert storage.baseline(result)["id"] == result["id"]
+    (runner.FIXTURES / "v2" / "case_030.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        runner.main(["--baseline", result["id"]])
+
+
+async def test_collection_failure_never_starts_replay(sandbox, monkeypatch):
+    monkeypatch.setattr(research, "_search_with_mcp", AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(runner, "environment", lambda: pytest.fail("资料异常不进入回放"))
+    assert await run("--prepare-and-replay") == 1
+    assert not storage.RESULTS.exists()
+
+
+async def test_no_relevant_results_is_distinct_from_missing_pool(sandbox):
+    assert await run("--prepare-fixtures", "--cases", "case_003") == 0
+    meta, items, errors = fixtures_v2.load(runner.FIXTURES, "v1")
+    item = items["case_003"]
+    assert (
+        not errors and item["revision"] == [] and item["revision_status"] == "no_relevant_results"
+    )
+    assert meta["search_count"] == 3 and item["revision_topics"][0]["question"] == "报价转订单"
+    del item["revision"]
+    assert "revision" in fixtures_v2.validate(item, "case_003")
+
+
+async def test_old_snapshot_urls_are_valid_after_stricter_dedup(sandbox):
+    assert await run("--prepare-fixtures", "--limit", "1") == 0
+    item = storage.read(runner.FIXTURES / "v1" / "case_001.json")
+    original = item["research"][0]
+    item["research"].append({**original, "url": original["url"] + "?TW_SCLUE=123"})
+    assert fixtures_v2.validate(item, "case_001") is None
+    item["research"].append(original)
+    assert "重复" in fixtures_v2.validate(item, "case_001")
 
 
 async def test_create_check_repair_and_local_only_replay(sandbox, monkeypatch):

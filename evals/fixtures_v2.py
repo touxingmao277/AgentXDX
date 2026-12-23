@@ -6,6 +6,7 @@ from functools import partial
 
 from backend.app.agents.schemas import Candidate, SearchRequest
 from backend.app.agents.structured import invoke_structured
+from backend.app.orchestration.search_quality import missing_topic
 from backend.app.orchestration.web_search import (
     GRADES,
     clean,
@@ -35,6 +36,13 @@ def validate(item, key):
     urls = set()
     for pool in POOLS:
         rows = item.get(pool)
+        if (
+            pool == "revision"
+            and rows == []
+            and item.get("revision_status") == "no_relevant_results"
+            and item.get("revision_topics")
+        ):
+            continue
         if not isinstance(rows, list) or not rows:
             return f"缺少 {pool} 资料"
         if pool != "revision":
@@ -44,7 +52,8 @@ def validate(item, key):
                 not isinstance(r.get(k), str) or not r[k].strip() for k in REQUIRED
             ):
                 return f"{pool} 资料字段缺失"
-            url = normalize_url(r["url"])
+            # V2 格式的旧快照按冻结时的 URL 规则验证，新去重只在入池时生效。
+            url = normalize_url(r["url"], legacy=True)
             if not url or url in urls or r["grade"] not in GRADES:
                 return f"{pool} URL 无效、重复或等级错误"
             if pool != "discovery" and r.get("competitor") not in names:
@@ -149,7 +158,9 @@ def refine_item(item, focus):
             for candidate in candidates
         ]
         previous = result["research"] if pool == "revision" else ()
-        result[pool] = rank(groups, cfg[pool], focus, previous)
+        result[pool] = rank(groups, cfg[pool], focus, previous, reserve=pool == "revision")
+        if pool == "revision" and not result[pool] and item[pool]:
+            result.update(revision_status="no_relevant_results", revision_topics=[focus])
     return result
 
 
@@ -212,17 +223,19 @@ async def collect_one(case, trace, method):
     requests = [
         SearchRequest(
             competitor=c.name,
-            question=f"{c.evidence_focus[:100] or case['research_focus'][:70]} 操作步骤 使用限制",
+            question=missing_topic(case["research_focus"], c, core),
         )
         for c in live.candidates
     ]
-    extra = await live.supplement(requests, core, preparing=True)
+    extra = await live.supplement(requests, core, preparing=True, focus=case["research_focus"])
     return dict(
         format=2,
         id=case["id"],
         discovery=live.discovery,
         research=core,
         revision=extra,
+        revision_status="ready" if extra else "no_relevant_results",
+        revision_topics=[r.model_dump() for r in requests],
         candidates=[c.model_dump() for c in live.candidates],
     )
 
@@ -233,7 +246,7 @@ async def collect(root, dataset, keys, meta, url, retry=None):
         parent, previous, errors = load(root, retry)
         if not errors:
             print("资料已完整，无需重新采集")
-            return 0
+            return 0, retry
         if any(
             parent[k] != meta[k]
             for k in (
@@ -315,4 +328,4 @@ async def collect(root, dataset, keys, meta, url, retry=None):
     print(f"本轮搜索 {searches} 次 · 模型调用 {len(calls)} 次 · {directory / 'manifest.json'}")
     if status:
         print(f"重采异常题并保留原版本 · --retry-fixtures {directory.name}")
-    return status
+    return status, directory.name

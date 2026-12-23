@@ -3,14 +3,18 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Fact(BaseModel):
     """一条可核查的陈述。旧版字符串没有独立证据，不能套用整款竞品的引用。"""
 
-    text: str = Field(min_length=1)
-    source_ids: list[str] = Field(default_factory=list)
+    # 生成端要求显式返回两项。读取旧报告仍兼容字符串和缺省引用。
+    model_config = ConfigDict(json_schema_extra={"required": ["text", "source_ids"]})
+    text: str = Field(min_length=1, description="单一可核查事实，保留原文限定条件")
+    source_ids: list[str] = Field(
+        default_factory=list, description="直接支持本条事实的本产品来源编号，缺证据填空数组"
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -23,7 +27,7 @@ class Fact(BaseModel):
 
     def markdown(self) -> str:
         refs = " ".join(f"[{key}]" for key in self.source_ids)
-        return f"{self.text} {refs or '（缺少来源）'}"
+        return f"{self.text} {refs}" if refs else f"待核实（缺少来源）· {self.text}"
 
 
 def evidence_ids(sources: list[dict[str, str]]) -> set[str]:
@@ -131,3 +135,5 @@ class ResearchReport(BaseModel):
     critique: Critique
     sources: list[dict[str, str]]
     limitations: list[str] = Field(default_factory=list)
+    citation_checks: list[dict] = Field(default_factory=list)
+    revision_stopped: bool = False

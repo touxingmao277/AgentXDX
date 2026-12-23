@@ -163,7 +163,9 @@ def classify(url, title, text, candidate):
         return origin, "documentation", "A"
     if re.search(r"/blog/|/encyclopedia/|营销|最佳策略|深度解读|如何.*提效", path + " " + title):
         return origin, "marketing", "C"
-    if re.search(r"实操流程|操作步骤|操作指南|使用教程|点击.{0,30}按钮", text):
+    if re.search(r"实操流程|操作步骤|操作指南|使用教程|点击.{0,30}按钮", text) and not re.search(
+        r"多少钱|收费模式|计费方式|选购指南", title
+    ):
         return origin, "guide", "A"
     if (
         path in ("", "/")
@@ -280,10 +282,49 @@ CONCEPTS = (
 )
 
 
+# 一页往往同时讨论多个动作。关键关系需要在同一语句内出现，不能跨章节拼出。
+RELATIONS = (
+    (r"导入|上传|upload|import", r"音频|录音|录制|音视频|mp3|wav|recording|audio"),
+    (r"独立|单独|分开|分别", r"查重|验真|查验|重复检测"),
+    (r"指派|分配|分派", r"负责人|责任人|assignee"),
+    (r"提取|抽取|生成|识别|整理|添加", r"待办|任务清单|行动项"),
+    (r"识别|区分|辨别|分离|标注", r"发言人|说话人|声纹"),
+    (
+        r"报价|比价|询价|寻源",
+        r"(?:转(?:换为|换|成|为)?|生成|创建|下推)\s*(?:采购)?(?:订单|单|po\b)",
+    ),
+    (r"加权|权重|折算", r"起订量|起购量|最低订货量|moq"),
+)
+
+
+def relations_present(question, text):
+    for action, obj in RELATIONS:
+        if not re.search(action, question) or not re.search(obj, question):
+            continue
+        if not any(
+            re.search(action, part) and re.search(obj, part)
+            for part in re.split(r"[。！？；;\n]|\[\.\.\.\]", text)
+        ):
+            return False
+    return True
+
+
 def match_score(question, title, body):
-    """先核对明确要求的能力和格式，再按关键词覆盖率排序。"""
-    text = unicodedata.normalize("NFKC", title + " " + body).casefold()
+    """正文必须提供局部证据，标题只参与排序。跨页摘录的省略号视为边界。"""
     q = unicodedata.normalize("NFKC", question).casefold()
+    text = unicodedata.normalize("NFKC", body).casefold()
+    scores = []
+    for part in re.split(r"\[\.\.\.\]|\n#{1,2}\s+", text):
+        for start in range(0, len(part), 260):
+            window = part[start : start + 520]
+            if relations_present(q, window):
+                scores.append(_window_score(q, title, window))
+            if start + 520 >= len(part):
+                break
+    return max(scores, default=0)
+
+
+def _window_score(q, title, text):
     needed = [p for p in CONCEPTS if re.search(p, q)]
     fmt = r"(?<![a-z0-9])(?:mp3|wav|m4a|pdf|docx|xlsx|csv)(?![a-z0-9])"
     formats = set(re.findall(fmt, q))
@@ -297,8 +338,45 @@ def match_score(question, title, body):
     if needed or formats:
         # 命中通用动作后仍需检查具体对象，避免仅凭“导出”匹配“导出用户批注”。
         other = keywords(re.sub("|".join([fmt, *needed]), " ", q))
-        if len(other) >= 2 and len(other & available) / len(other) < 0.25:
+        if len(other) >= 2 and len(other & available) / len(other) < 0.35:
             return 0
     elif (len(hits) < 2 and len(terms) > 1) or coverage < 0.4:
         return 0
     return coverage + len(needed) + len(formats) + 0.2 * len(hits & keywords(title))
+
+
+def facets(focus):
+    return [s.strip() for s in re.split(r"[、，,；;。？！\n]", focus) if keywords(s)]
+
+
+def missing_topic(focus, candidate, core):
+    """按当前竞品已有证据选择主题，优先补齐未覆盖的流程动作。"""
+    rows = [r for r in core if r["competitor"] == candidate.name]
+    topics = facets(focus)
+    if not topics:
+        return candidate.evidence_focus[:90] or focus[:90]
+
+    def priority(topic):
+        count = sum(bool(match_score(topic, "", r["snippet"])) for r in rows)
+        action = bool(
+            re.search(
+                r"转订单|转采购|转人工|转为|触发|冲突|撤销|恢复|生成|同步|核销|审批进度", topic
+            )
+        )
+        return (count, not action)
+
+    topic = min(topics, key=priority)
+    hint = candidate.evidence_focus.strip()
+    if hint and len(keywords(topic) & keywords(hint)) >= 2 and topic not in hint:
+        topic += " " + hint[:35]
+    return topic[:110]
+
+
+def relevant(row, focus):
+    """过滤与需求无关的同站页面，正文至少支持一个子主题。"""
+    text = row["snippet"]
+    if re.search(r"/(?:privacy|terms|legal)(?:[./_-]|$)", row["url"], re.I) and not re.search(
+        r"隐私|条款|合规|安全|privacy", focus, re.I
+    ):
+        return False
+    return any(match_score(topic, "", text) for topic in facets(focus))

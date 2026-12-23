@@ -12,6 +12,8 @@ LABELS = {
     "review_pass": "最终审核通过率",
     "repair_success": "返工修复成功率",
     "coverage": "事实引用覆盖率",
+    "ownership": "原始引用归属正确率（可判定引用）",
+    "support": "事实引用支持率（局部文本规则）",
     "revision": "质疑返工率",
     "seconds": "成功题平均耗时（秒）",
     "avg_input": "单题输入 Token",
@@ -23,6 +25,8 @@ LABELS = {
 RATES = {
     "success",
     "coverage",
+    "ownership",
+    "support",
     "revision",
     "overall_success",
     "fixture_coverage",
@@ -201,6 +205,27 @@ def render(run, reference=None):
             issues = regressions(previous[key], row, same_currency)
             if issues:
                 changes.append(f"- {key} · {'、'.join(issues)}")
+    lines += [
+        "",
+        "## 引用核查与返工",
+        "",
+        f"未获新增证据而提前停止返工 {s['revision_stopped']} 题。"
+        "归属仅统计可确定竞品的原始引用，支持率按最终事实逐项核对摘录，均为启发式检查。",
+        "",
+        "| 题号 | 原始缺引 | 无效编号 | 错配/可判定 | 弱关联 | 自动补引 | 支持/事实 | 最终审核 |",
+        "|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for key, row in rows.items():
+        c = row.get("citations")
+        if not c:
+            continue
+        status = "通过" if row["reviews"][-1]["approved"] else "未通过"
+        if row.get("revision_stopped"):
+            status += "（无新证据，停止）"
+        lines.append(
+            f"| {key} | {c['missing']} | {c['invalid']} | {c['wrong']}/{c['checked']} | "
+            f"{c['weak']} | {c['recovered']} | {c['supported']}/{c['total']} | {status} |"
+        )
     lines += [
         "",
         "## 资料异常（不计入有效任务成功率）",

@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     rerank_api_key: str = ""
     rerank_min_score: float = Field(0.3, ge=0, le=1)
     tavily_api_key: str = ""
+    web_research_limit: int = Field(12, ge=1, le=12)
+    web_revision_limit: int = Field(9, ge=1, le=9)
+    web_snippet_chars: int = Field(1000, ge=200, le=2000)
     frontend_origin: str = "http://127.0.0.1:5173"
     mcp_server_url: str = "http://127.0.0.1:8001/mcp"
 

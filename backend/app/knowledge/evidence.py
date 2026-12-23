@@ -9,7 +9,7 @@ def number_sources(previous, web, hits):
     sources = list(previous)
     for raw in web:
         url = str(raw.get("url", ""))
-        if url and any(s["url"] == url for s in previous):
+        if url and any(s["url"] == url for s in sources):
             continue
         index = 1 + sum(s["id"].startswith("S") for s in sources)
         sources.append(
@@ -18,6 +18,18 @@ def number_sources(previous, web, hits):
                 title=str(raw.get("title", "未命名来源")),
                 url=url,
                 snippet=str(raw.get("snippet", "")),
+                **{
+                    k: raw[k]
+                    for k in (
+                        "grade",
+                        "origin",
+                        "page_type",
+                        "subject",
+                        "competitor",
+                        "retrieved_at",
+                    )
+                    if k in raw
+                },
             )
         )
     for hit in hits:

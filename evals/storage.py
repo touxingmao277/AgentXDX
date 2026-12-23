@@ -53,7 +53,10 @@ def load_run(run_id):
 
 
 def baseline_key(run):
-    return digest([run[k] for k in ("mode", "dataset", "scoring", "fixtures_hash")])
+    keys = [run[k] for k in ("mode", "dataset", "scoring", "fixtures_hash")]
+    if "fixtures_format" in run:
+        keys.append(run["fixtures_format"])
+    return digest(keys)
 
 
 def baseline(run):
@@ -67,6 +70,8 @@ def promote(run):
         raise ValueError("仅可将完成全部 30 道 V1 题的运行设为基线")
     if not any(row["ok"] for row in run["rows"].values()):
         raise ValueError("没有有效报告，不能设为基线")
+    if any(row.get("fixture_error") for row in run["rows"].values()):
+        raise ValueError("存在资料异常，不能设为基线")
     key = baseline_key(run)
     pointer = {"id": run["id"], "mode": run["mode"], "key": key}
     save(BASELINES / "history" / f"{run['id']}.json", pointer)

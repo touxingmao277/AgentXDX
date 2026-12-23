@@ -14,9 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema
 
+from backend.app.agents.schemas import Candidate
 from backend.app.api.sessions import CreateSessionRequest, create_session
 from backend.app.api.tasks import CreateTaskRequest, submit_task
 from backend.app.domain.models import Base, Report, Task
+from backend.app.orchestration.web_search import LiveSearch, discovery_query, match_revision
 from backend.app.workers import research
 from evals.metrics import AGENTS, grade
 from evals.report import format_diagnostic
@@ -45,6 +47,7 @@ class Trace(BaseCallbackHandler):
         self.reviews = []
         self.revisions = []
         self.searches = {}
+        self.live = None if self.replay else LiveSearch(self.fetch)
         self.stages = []
         self.current = None
         self.started = time.monotonic()
@@ -85,25 +88,47 @@ class Trace(BaseCallbackHandler):
                     f"{self.current} · 输出模式降级 · {data['fallback_from']} → {data['method']}"
                 )
 
-    async def search(self, query):
-        # 按业务轮次取资料，网络重试不会被误认成补搜。
-        key = "revision" if any(r["target"] == "research" for r in self.revisions) else "first"
+    async def fetch(self, query, *, max_results, **filters):
+        return await research._search_with_mcp(
+            query, self.mcp_url, max_results=max_results, **filters
+        )
+
+    async def search(self, state, ask, requests):
+        key = "revision" if requests else "first"
+        query = (
+            discovery_query(state)
+            if not requests
+            else " ".join(f"{r.competitor} {r.question}" for r in requests)
+        )
         cached = self.searches.get(key)
         if cached is not None and cached["query"] == query:
             self.log(f"重试复用本轮搜索资料 · {len(cached['results'])} 条")
-            return cached["results"]
+            return cached["results"], cached["gaps"]
         started = time.monotonic()
         source = "读取固定资料" if self.replay else "联网搜索"
         self.log(f"{source}开始")
-        if self.replay:
+        gaps = []
+        if self.live:
+            results, gaps = await self.live.sources(state, ask, requests)
+        elif self.fixtures.get("format") == 2:
+            if requests:
+                candidates = [
+                    Candidate.model_validate(c) for c in self.fixtures.get("candidates", [])
+                ]
+                results, gaps = match_revision(
+                    self.fixtures["revision"], requests, candidates=candidates
+                )
+            else:
+                results = self.fixtures["research"]
+        else:
             if key not in self.fixtures:
                 raise NoFixture(key)
             results = self.fixtures[key]["results"]
-        else:
-            results = await research._search_with_mcp(query, self.mcp_url)
-        self.searches[key] = {"query": query, "results": results}
+        self.searches[key] = {"query": query, "results": results, "gaps": gaps}
+        if gaps:
+            self.log(f"证据缺口 {len(gaps)} 项，保留缺口继续研究")
         self.log(f"{source}完成 · {len(results)} 条 · {time.monotonic() - started:.1f}s")
-        return results
+        return results, gaps
 
     def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):
         self.log(f"{self.current} · 开始请求模型 · {self.output_mode.get('method', '—')}")
@@ -215,6 +240,7 @@ async def execute(env, case, fixtures, mcp_url, price):
                 result["error"] = final.error_code or "worker_failed"
                 if "NoFixture" in trace.errors:
                     result["error"] = "missing_revision_fixture"
+                    result["fixture_error"] = True
     except asyncio.CancelledError:
         worker.handle_sig(signal.SIGINT)
         await asyncio.gather(*worker.tasks.values(), return_exceptions=True)
@@ -231,6 +257,9 @@ async def execute(env, case, fixtures, mcp_url, price):
         reviews=trace.reviews,
         revisions=trace.revisions,
         searches=trace.searches,
+        search_queries=trace.live.queries if trace.live else [],
+        search_filters=trace.live.filters if trace.live else [],
+        search_count=len(trace.live.queries) if trace.live else 0,
         errors=trace.errors,
         diagnostics=trace.diagnostics,
         retries=worker.jobs_retried,

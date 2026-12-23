@@ -25,12 +25,15 @@ from backend.app.infrastructure.database import SessionFactory
 from backend.app.knowledge.ingestion import index_document
 from backend.app.knowledge.retrieval import retrieve
 from backend.app.orchestration.graph import build_research_graph
+from backend.app.orchestration.web_search import LiveSearch
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
-async def _search_with_mcp(query: str, url: str | None = None) -> list[dict]:
+async def _search_with_mcp(
+    query: str, url: str | None = None, *, max_results: int = 8, domain="", domain_mode="prefer"
+) -> list[dict]:
     client = MultiServerMCPClient(
         {
             "research": {
@@ -41,7 +44,14 @@ async def _search_with_mcp(query: str, url: str | None = None) -> list[dict]:
     )
     tools = await client.get_tools()
     search_tool = next(tool for tool in tools if tool.name == "search_web")
-    result = await search_tool.ainvoke({"query": query, "max_results": 8})
+    params = {"query": query, "max_results": max_results}
+    if domain:
+        if "domain" in search_tool.args:
+            params.update(domain=domain, domain_mode=domain_mode)
+        elif domain_mode == "restrict":
+            # 兼容尚未更新的本地 MCP 容器。
+            params["query"] = f"site:{domain} {query}"
+    result = await search_tool.ainvoke(params)
     if isinstance(result, dict):
         return result.get("results", [])
     if isinstance(result, list):
@@ -65,6 +75,20 @@ async def _checkpoint_store(evaluation):
     async with AsyncPostgresSaver.from_conn_string(url) as saver:
         await saver.setup()
         yield saver
+
+
+def research_model(evaluation=None):
+    if not settings.openai_api_key or not settings.openai_model:
+        raise ModelConfigurationError("请配置聊天模型密钥和模型名称")
+    return ChatOpenAI(
+        api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url or None,
+        model=settings.openai_model,
+        temperature=0,
+        timeout=90,
+        max_retries=0,
+        **({"callbacks": [evaluation]} if evaluation else {}),
+    )
 
 
 async def run_research_task(ctx: dict, task_id: str) -> None:
@@ -120,17 +144,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             return current is None or current.status == "cancelled"
 
     try:
-        if not settings.openai_api_key or not settings.openai_model:
-            raise ModelConfigurationError("请配置聊天模型密钥和模型名称")
-        model = ChatOpenAI(
-            api_key=settings.openai_api_key,
-            base_url=settings.openai_base_url or None,
-            model=settings.openai_model,
-            temperature=0,
-            timeout=90,
-            max_retries=0,  # 统一由 ARQ 重试，避免 SDK 在每次任务尝试内再次重发。
-            **({"callbacks": [evaluation]} if evaluation else {}),
-        )
+        model = research_model(evaluation)
 
         async def search_documents(query):
             async with sessions() as db:
@@ -139,7 +153,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
         async with _checkpoint_store(evaluation) as checkpointer:
             graph = build_research_graph(
                 model,
-                evaluation.search if evaluation else _search_with_mcp,
+                evaluation.search if evaluation else LiveSearch(_search_with_mcp).sources,
                 progress,
                 checkpointer=checkpointer,
                 check_cancelled=check_cancelled,

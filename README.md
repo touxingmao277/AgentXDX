@@ -55,6 +55,9 @@ RERANK_MODEL=qwen3-rerank
 
 # 使用联网搜索时填写
 TAVILY_API_KEY=
+WEB_RESEARCH_LIMIT=12
+WEB_REVISION_LIMIT=9
+WEB_SNIPPET_CHARS=1000
 ```
 
 **三组配置互相独立。** 即使基础地址相同，也要分别填入对应的密钥。嵌入模型必须支持 1024 维。仅用会话资料时可留空 Tavily 密钥。使用其他地域或业务空间专属域名时，按实际服务商和地域配置地址、密钥及[模型价格](#模型价格与费用估算)。
@@ -235,7 +238,10 @@ uv run python -m evals.retrieval --baseline RUN_ID
 
 | 你想做什么 | 使用方式 | 会产生哪些调用 |
 | --- | --- | --- |
-| 第一次采集资料，或检查完整研究流程 | `--mode live` | Tavily 搜索和聊天模型 |
+| 准备独立的固定资料 | `--prepare-fixtures` | Tavily 搜索和一次竞品识别，不生成研究报告 |
+| 离线核对资料文件 | `--check-fixtures v1` | 只读本地文件 |
+| 只重采异常或未完成题 | `--retry-fixtures v1` | 调用搜索与模型，写入新版本 |
+| 检查完整研究流程 | `--mode live` | Tavily 搜索和聊天模型 |
 | 对比模型或 Prompt 的改动，保持搜索资料相同 | `--mode replay` | 聊天模型，搜索结果从本地读取 |
 | 查看历史、指定基线或比较两次已有结果 | `--list`、`--baseline`、`--compare` | 只读写本地文件 |
 
@@ -247,7 +253,40 @@ uv run python -m evals.retrieval --baseline RUN_ID
 
 `result.json` 的 `structured_output_method` 保存配置值，`summary.output_methods` 按模式统计请求次数（含失败请求），`summary.fallbacks` 记录降级总数。每题的 `calls` 按顺序记录 Agent、实际模式 `method` 和触发本次切换的上一模式 `fallback_from`。直接命中缓存不计为降级。
 
-### 第三步　试跑 3 题并检查结果
+### 第三步　准备与检查 Replay 固定资料
+
+固定资料只需准备一次，后续不同模型或提示词可以复用同一版本。若只测 Live，可跳到下一步。请在仓库根目录操作，`.env` 需要聊天模型和 Tavily 配置。采集只依赖聊天模型和 MCP 搜索服务，无需业务数据库、Redis、嵌入或重排模型。
+
+```powershell
+docker compose up -d --wait mcp
+uv run python -m evals.runner --prepare-fixtures --limit 3
+uv run python -m evals.runner --check-fixtures v1
+```
+
+`v1` 表示第一次采集生成的目录名，资料**格式**为 V2。下文版本号都要替换成终端实际输出的版本。可以用 `--cases case_001 case_003` 代替 `--limit 3`。采集会真实消耗额度，每题一次广泛搜索、最多三次定向搜索和三次预采补搜。每题调用一次聊天模型识别候选竞品并预测证据缺口，输出模式降级可能增加请求。完整 30 题单次采集最多发起 210 次搜索，试采和重采的费用另计。
+
+打开 `evals/fixtures/v1/manifest.json` 查看时间、题集、搜索策略、模型、逐题哈希、搜索次数和模型用量。文件中的 `usage.cost` 为估算的聊天费用，未计入搜索费用。每份 `case_001.json` 包含以下资料池。
+
+| 资料池 | 用途 | 目标数量 |
+| --- | --- | --- |
+| `discovery` | 记录广泛搜索结果和候选竞品发现依据 | 最多 8 条 |
+| `research` | 冻结首轮研究证据，所有 Replay 使用相同资料 | 10～12 条 |
+| `revision` | 独立预采功能边界、使用限制、套餐和隐私等证据 | 6～9 条 |
+
+三个池都需要非空。离线检查会验证题集、版本清单、逐题文件哈希、竞品归属和必填字段，列出候选厂商域名来源数、A 级来源数以及各产品缺失的资料池。数量为目标值，缺少单个产品的补充证据会提示缺口，仍允许回放。检查通过无法保证每个问题都有答案。
+
+已有旧版 V2 快照时，可选用 `uv run python -m evals.runner --refine-fixtures v1` 离线清洗。程序验证原版，保留发现池和原始采集时间，在首轮池和补充池内分别重新判定归属、选段、分级、排序和去重，写入下一个空闲版本。清单中的 `parent_hash` 关联原版，`search_settings` 记录原采集设置，`refinement_settings` 记录清洗设置。本轮搜索和模型调用均为零。原文件和默认版本保持不变。清洗无法找回原先截掉的文字，也无法新增网页。若清洗导致整池为空，程序会停止并指明题号。
+
+中断或某题异常时，执行 `uv run python -m evals.runner --retry-fixtures v1`。在采集模型、流程与策略配置相同的条件下，程序把合格文件复制到新版本，仅对原版本中的异常或未完成题重新采集。旧目录保留。清单整体损坏时无法安全复用，需另开一轮。修复 3 题试采集不会自动扩展到 30 题。
+
+全量采集会重新采集全部 30 题。示例假设生成了 `v2`。若先执行过清洗或重采，请按本次输出替换下文的版本号。
+
+```powershell
+uv run python -m evals.runner --prepare-fixtures
+uv run python -m evals.runner --check-fixtures v2
+```
+
+### 第四步　试跑 3 题并检查结果
 
 沿用上文的 `.env` 配置，宿主机需能访问 PostgreSQL、Redis 和模型服务，Live 还需配置 Tavily 并启动 MCP。命令行会把 Compose 默认的 `http://mcp:8001/mcp` 映射为宿主机的 `http://127.0.0.1:8001/mcp`。评测进程自带专用 Worker，不需要启动前端、API 或业务 Worker。
 
@@ -255,6 +294,15 @@ uv run python -m evals.retrieval --baseline RUN_ID
 docker compose up -d --wait postgres redis mcp
 uv run alembic upgrade head
 uv run python -m evals.runner --help
+```
+
+按目的选择一个命令。Replay 仅从本地资料池读取网页证据，仍会将所选证据发给配置的聊天模型。
+
+```powershell
+# 使用试采版本的前三题
+uv run python -m evals.runner --mode replay --fixtures v1 --limit 3
+
+# 或者真实联网测试搜索与研究链路
 uv run python -m evals.runner --mode live --limit 3
 ```
 
@@ -262,22 +310,22 @@ uv run python -m evals.runner --mode live --limit 3
 
 终端会显示搜索完成的资料条数和正在请求模型的 Agent。打开 `report.md` 的“异常与重试记录”，可区分搜索失败、模型请求失败和结构化输出解析失败。例如 `research · 模型请求失败` 且错误码为 `task_timeout` 表示研究员调用模型时超时。即使重试成功，`result.json` 的 `rows.<题号>.diagnostics` 也会保留每次异常的类型和重试等待时间。
 
-把下文的 `TRIAL_ID` 替换为刚才 3 题试跑的运行编号。先打开报告，查看成功题数、失败原因和模型费用。若前三题已有搜索资料，可以回放其中两题。尚未采齐默认资料时，回放需要显式选择资料编号。
+把下文的 `TRIAL_ID` 替换为评测运行编号。打开报告查看成功题数、资料异常、补搜证据缺口、审核结果与模型费用。评测运行编号与资料版本号分开管理。
 
 ```powershell
 uv run python -m evals.runner --list
 Get-Content -Encoding UTF8 evals/results/TRIAL_ID/report.md
-uv run python -m evals.runner --mode replay --fixtures TRIAL_ID --cases case_001 case_003
+uv run python -m evals.runner --mode replay --fixtures v1 --cases case_001 case_003
 ```
 
-### 第四步　执行全量评测并手动指定基线
+### 第五步　执行全量评测并手动指定基线
 
 下面的 `LIVE_ID` 和 `REPLAY_ID` 分别使用 30 题全量联网评测和全量回放评测的运行编号。3 题试跑不能设置为基线。
 
 1. 运行 `uv run python -m evals.runner --mode live` 评测全部 30 题。默认串行，可添加 `--concurrency 2`，范围为 1 到 4。建议对照实验保持相同并发数。
 2. 查看 `evals/results/运行编号/report.md` 和 `result.json`。前者列出指标、各 Agent 耗时和用量、失败题与退步项。后者保留逐题报告、来源摘录、调用记录、审核反馈、返工原因与配置版本。单题失败后继续，全部成功返回 0，存在失败返回 1。
 3. 确认结果后，运行 `uv run python -m evals.runner --baseline LIVE_ID` 手动指定基线。只接受已结束且覆盖全部 30 题、至少有一份有效报告的运行。部分题可与基线中的同一批题比较。
-4. 使用 `uv run python -m evals.runner --mode replay` 评测默认资料。首次采齐 30 题初始搜索结果的 Live 会成为默认资料版本，后续 Live 不覆盖。切换资料时显式添加 `--fixtures LIVE_ID`。完成后用 `--baseline REPLAY_ID` 单独设置回放基线。
+4. 使用 `uv run python -m evals.runner --mode replay --fixtures v2` 单独评测 30 题固定资料，无需先跑 Live。首个完整且通过检查的 V2 版本写入 `default_v2.json`，以后省略 `--fixtures` 可复用它。Live 只保存运行记录，不生成或替换默认资料。完成后用 `--baseline REPLAY_ID` 单独设置回放基线。存在资料异常的运行不能设为基线。
 5. 此后每轮自动对照启动时的匹配基线。不同模式、题集、评分版本、回放资料分别管理。旧结果与基线记录均保留。选择新的基线不改变之前的报告。
 
 | 操作 | 命令 |
@@ -290,11 +338,19 @@ uv run python -m evals.runner --mode replay --fixtures TRIAL_ID --cases case_001
 
 ### 评测口径
 
-V1 固定为 6 个行业，每个行业 5 题，简单、中等、困难各 10 题。启动时校验内容。仅把产品想法、目标市场与研究重点传给研究流程，`review` 中的核查提示和参考产品只供人工检查。回放按题号分别读取首次资料和返工补搜资料。缺首次资料时启动前提示，缺补搜时该题记录 `missing_revision_fixture`，不会调用搜索服务补齐。
+题集仍为 V1，固定 6 个行业，每个行业 5 题，简单、中等、困难各 10 题。启动时校验内容。`review` 中的核查提示和参考产品只供人工检查。评分规则升级为 V2，旧报告和旧基线保留，跨评分版本或跨资料版本不做基线对比。
+
+Replay 首轮读取 `research`，研究返工时只在 `revision` 里匹配。先按产品原名或无歧义别名确定竞品，再核对正文、标题中的关键动作、条件、文件格式和关键词覆盖率。横评小节只用对应正文，采集搜索词不参与匹配。例如，只有报价分析和订单跟踪的页面无法证明“报价生成采购单”。每个问题最多选 3 条。此步骤不调用搜索、Embedding 或 Rerank。遇到缺口会保留原有编号并继续，在报告中说明缺少的证据。研究、分析、产品和质疑环节仍调用聊天模型。
+
+清单哈希或题集不符时整轮停止。单题未采集、文件损坏或资料池缺失时，该题记录 `invalid_fixture` 并跳过模型调用。旧版 `evals/fixtures/LIVE_ID.json` 仍可用 `--mode replay --fixtures LIVE_ID` 显式读取，若只有首次快照且触发补搜，记录 `missing_revision_fixture` 并单列资料异常，不会联网或修改旧文件。
 
 | 指标 | 计算方式 |
 | --- | --- |
-| 任务成功率 | 已成功落库且必要内容有效的报告数 ÷ 已结束题数。没有可统计事实的报告和最终质疑未通过的报告分别列出 |
+| 有效任务成功率 | 成功生成有效报告的题数 ÷ 排除资料异常后的已结束题数。模型失败、超时等仍进入分母 |
+| 全量成功率、资料可用率 | 分别以成功题数、排除资料异常后的有效题数除以全部已结束题数，报告同时显示已结束题数与计划题数 |
+| 最终审核通过率、返工修复成功率 | 分别统计成功报告中最终审核通过的比例，以及有效返工题中复审通过的比例 |
+| 候选厂商域名来源占比 | 已标记来源主体的网页中，归为候选厂商站点的比例。旧版缺少该字段时显示“—” |
+| A 级来源占比 | 首次研究与实际补搜选中的分级网页中 A 级来源所占比例。采集检查统计两个冻结证据池的全量 |
 | 事实引用覆盖率 | 成功报告中有可追溯来源的事实数 ÷ 应引用事实总数。统计竞品概览、目标用户、功能、差异点和比较事实。同一竞品内相同文本去重，比较项单独去重。网页编号须有 HTTP(S) 地址和摘录，文档编号须有版本、片段定位和摘录，证据内容是否支持结论由人工复核 |
 | 质疑返工率 | 实际进入返工节点的题数 ÷ 完成首次质疑的题数。网络等故障的系统重试另计 |
 | 平均耗时 | 成功题从创建会话、排队到读取落库报告的平均秒数，包含重试与返工时间。失败耗时单列 |
@@ -346,13 +402,27 @@ flowchart LR
     W -->|可修改市场和研究重点后重做| R
 ```
 
-1. **研究 Agent** 根据产品想法和目标市场搜索候选竞品，整理可追溯来源。搜索摘要是线索，不能自动视为已经核实的完整事实。
+1. **研究 Agent** 先广泛检索，再按候选竞品分别定向搜索，整理可追溯来源。搜索摘要是线索，不能自动视为已经核实的完整事实。
 2. **分析 Agent** 比较竞品的目标用户、核心功能和差异；证据不充分时把缺口写入结果。
 3. **产品 Agent** 基于输入和对比提出目标用户、核心场景及 MVP 功能，并把未验证的业务前提列为假设。
 4. **质疑 Agent** 检查事实是否引用来源、识别冲突与无依据断言，并给出修正目标：补充资料、修改分析、修改方案或无需返工。需要访谈的假设及无法解决的资料缺口直接写入报告。一次研究最多自动返工一次；补充资料会从研究节点继续，分析和方案修改则从对应节点继续。
 5. **报告生成** 将竞品、分析、建议、假设、限制和来源合并为结构化内容及 Markdown。
 
 LangGraph 状态显式保存任务输入、来源、竞品、分析、方案、审核意见和返工次数。每个角色使用结构化输出模型，减少后续节点依赖自由文本猜测字段。
+
+#### 两阶段搜索与定向补搜
+
+联网研究、联合研究、Live 和固定资料采集共享 [网页检索逻辑](backend/app/orchestration/web_search.py)。仅使用会话资料时跳过网页搜索和竞品发现。
+
+1. 首次搜索最多取 8 条网页。研究 Agent 增加一次结构化调用，从标题和摘录中选出最多 3 个有依据的竞品，提出候选官方域名和待核实的问题。
+2. 每个候选竞品并发查询一次，最多取 4 条。有效的候选域名通过 [Tavily 搜索接口](https://docs.tavily.com/documentation/api-reference/endpoint/search) 的 `include_domains` 限定，补搜使用 `prefer` 保留站外结果。域名缺失或无效时直接广搜。首轮合并发现池中的相关证据，限定搜索无结果时也能复用。清单逐题保存 `queries` 与对应的 `search_filters`。
+3. 质疑 Agent 如需补搜，返回最多 3 组竞品名和具体问题。Live 并发查询，Replay 只匹配本地补充证据。已有 S、D 编号不变，新增证据去重后追加。分析或产品建议返工不重新搜索。
+
+网页证据记录来源主体 `origin`、页面类型 `page_type` 和产品归属 `subject`。A 级用于候选厂商站点上的产品、定价、帮助文档和操作指南，B 级用于可识别的媒体、机构或厂商白皮书，C 级包含营销文章、工具目录、测评和博客，D 级为社区讨论，其余为 `unknown`。域名由模型提出，分级仅是启发式判断，无法证明官方身份或结论属实。
+
+系统剔除公司动态、无关推荐和明显错配的产品页，横评尽量只截取对应小节。清理追踪参数，合并重复网址和相似摘录。按等级和主题相关性排序，同级优先覆盖不同站点，各竞品轮流进入证据池。搜索工具每条最多接收 16000 字符，按研究重点或该产品的补搜问题选取连续片段。搜索服务本身可能只返回短摘录。
+
+默认首轮最多 12 条、补充最多 9 条，每条网页正文最多 1000 字符。可分别配置 `WEB_RESEARCH_LIMIT`（1～12）、`WEB_REVISION_LIMIT`（1～9）和 `WEB_SNIPPET_CHARS`（200～2000）。调整只影响之后的联网研究与采集，已有固定资料不会被重写。报告中的联网搜索次数按应用发起的请求统计，失败重试也会计入。
 
 点击 **发送** 时，聊天模型结合近期会话判断意图。普通交流直接回复，追问按当前资料范围处理，明确要求调研时创建研究任务，意图不清时请求澄清。点击 **直接问资料** 会跳过意图分类，直接检索勾选的文档。
 
@@ -483,6 +553,7 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │   ├── retrieval_metrics.py                   # 证据定位、评分和报告
 │   ├── pricing.json                           # 模型计价配置
 │   ├── runner.py                              # 手动执行、恢复、指定基线和历史比较
+│   ├── fixtures_v2.py                         # 版本化采集、离线完整性检查和异常题重采
 │   ├── execution.py                           # 独立队列、回放、模型用量与执行事件
 │   ├── metrics.py                             # 逐题评分和批次统计
 │   ├── storage.py                             # 版本校验、原子存档与基线管理
@@ -534,7 +605,8 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │   │   │   └── summary.py                     # 每个会话维护一份当前摘要，只增量总结新退出窗口的消息
 │   │   ├── orchestration/
 │   │   │   ├── __init__.py                    # orchestration Python 包标记
-│   │   │   └── graph.py                       # 定义 LangGraph 状态、Agent 节点、审核路由和有限返工
+│   │   │   ├── graph.py                       # 定义 LangGraph 状态、Agent 节点、审核路由和有限返工
+│   │   │   └── web_search.py                  # 两阶段搜索、来源分级和固定证据匹配
 │   │   └── workers/
 │   │       ├── __init__.py                    # workers Python 包标记
 │   │       ├── research.py                    # ARQ 后台研究任务入口及任务执行逻辑
@@ -554,6 +626,8 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │   └── tests/
 │       ├── test_context.py                    # 验证上下文预算、历史裁剪和摘要处理
 │       ├── test_evaluations.py                # 验证题集、回放、用量计分、续跑和基线
+│       ├── test_fixtures_v2.py                # 验证资料采集、校验与异常题重采
+│       ├── test_web_search.py                 # 验证定向搜索、去重、分级和本地匹配
 │       ├── test_embeddings.py                 # 验证嵌入维度配置与语义记忆兼容逻辑
 │       ├── test_foundation.py                 # 验证基础配置和基础组件
 │       ├── test_full_workflow.py              # 模拟搜索和模型，验收会话、研究、报告、导出和删除全流程

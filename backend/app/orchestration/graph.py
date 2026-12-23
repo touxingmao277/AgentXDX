@@ -19,8 +19,9 @@ from backend.app.agents.structured import invoke_structured
 from backend.app.application.task_errors import KnowledgeError, TaskCancelled, TavilySearchError
 from backend.app.config import StructuredOutputMethod
 from backend.app.knowledge.evidence import GUARD, number_sources, reference
+from backend.app.orchestration.web_search import supplemental_requests
 
-SearchFunction = Callable[[str], Awaitable[list[dict[str, Any]]]]
+SearchFunction = Callable[..., Awaitable[tuple[list[dict], list[str]]]]
 ProgressFunction = Callable[[str, str], Awaitable[None]]
 
 
@@ -102,20 +103,22 @@ def build_research_graph(
     search_documents: Callable | None = None,
     output_method: StructuredOutputMethod = "auto",
 ):
-    guard = GUARD if source_mode != "web" else ""
+    guard = GUARD
     ask = partial(invoke_structured, model, method=output_method, observe=observe)
 
     async def research(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
         await progress("research", "正在准备研究资料")
         query = f"{state['idea']} 竞品 产品 功能"
-        if state.get("target_market"):
-            query += f" {state['target_market']}"
-        if state.get("research_focus"):
-            query += f" {state['research_focus']}"
+        for field in ("target_market", "research_focus"):
+            if state.get(field):
+                query += f" {state[field]}"
+        requests = []
         if state.get("revision_request"):
             await progress("research", "根据审核意见补充搜索资料")
             query += f" {state['revision_request']}"
+            if source_mode != "documents":
+                requests = supplemental_requests(state)
         warnings = []
 
         async def web():
@@ -125,14 +128,14 @@ def build_research_graph(
                 "research", "正在读取固定资料" if replay else "正在通过 Tavily 搜索竞品和公开资料"
             )
             try:
-                return await search(query)
-            except Exception as exc:
-                if replay:
-                    raise
+                rows, gaps = await search(state, ask, requests)
+                warnings.extend(gaps)
+                return rows
+            except TavilySearchError:
                 if source_mode == "combined":
                     warnings.append("联网搜索不可用，本次仅使用会话资料")
                     return []
-                raise TavilySearchError(str(exc)) from exc
+                raise
 
         async def local():
             if source_mode == "web":
@@ -156,9 +159,7 @@ def build_research_graph(
             await progress("research", f"本轮检索获得 {len(hits)} 条文档摘录")
         for warning in warnings:
             await progress("research", warning)
-        sources = number_sources(
-            state.get("sources", []) if source_mode != "web" else [], results, hits
-        )
+        sources = number_sources(state.get("sources", []), results, hits)
         if not sources and source_mode != "web":
             raise KnowledgeError("，".join(warnings) or "资料不足，无法生成研究报告")
         await progress("research", f"搜索完成，找到 {len(sources)} 条资料，正在识别竞品")
@@ -166,6 +167,11 @@ def build_research_graph(
             guard + "你是竞品研究员。只根据给定搜索资料识别最多三款竞品。不得补造事实；"
             "概览、目标用户、每个功能和差异点各用一条独立的 text 陈述，分别填入自己的 "
             "source_ids，不能只给竞品整体引用。资料不足请列入 evidence_gaps。\n"
+            "origin 表示来源主体，vendor_candidate 表示候选厂商域名，page_type 表示页面类型。"
+            "A 为候选厂商功能资料，B 为机构或白皮书，C 为文章、营销或测评，D 为社区。"
+            "section 只代表页面中与该产品有关的小节。产品限制与定价优先核对帮助文档及价格页。"
+            "仍须核对原文，不能将测评意见当作产品事实。无证据的内容保留缺口，禁止推断。\n"
+            f"审核要求：{state.get('revision_request', '')}\n检索缺口：{warnings}\n"
             f"产品想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
             f"搜索资料：{sources}"
         )
@@ -227,6 +233,8 @@ def build_research_graph(
             "尚需访谈验证的假设或无法解决的资料缺口直接列出，不应触发返工。"
             "revision_target 只能是 none、research、analysis、product；"
             "research 表示必须针对关键事实补充搜索；analysis 或 product 表示基于已有资料定向修改。"
+            "若要求 research，给出最多三条 search_requests，逐条写明竞品原名 competitor 和"
+            "可检索的具体问题 question。其他情况返回空列表。"
             "需要返工时提供具体 revision_request，否则设为 none。\n"
             f"来源：{state.get('sources', [])}\n竞品：{state.get('findings', {})}\n"
             f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}",

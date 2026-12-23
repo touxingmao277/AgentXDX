@@ -10,6 +10,7 @@ from backend.app.agents.schemas import (
     Competitor,
     CompetitorAnalysis,
     Critique,
+    Discovery,
     ProductProposal,
     ResearchFindings,
 )
@@ -29,6 +30,7 @@ class FakeModel:
             source_ids=["S1"],
         )
         values = {
+            Discovery: Discovery(candidates=[]),
             ResearchFindings: ResearchFindings(competitors=[competitor]),
             CompetitorAnalysis: CompetitorAnalysis(market_patterns=["Boards organize work"]),
             ProductProposal: ProductProposal(
@@ -64,7 +66,7 @@ async def test_full_research_flow_uses_fake_model_search_and_cleans_up(monkeypat
     async def create_pool(_settings):
         return FakeQueue()
 
-    async def fake_search(_query):
+    async def fake_search(_query, *, max_results):
         return [
             {
                 "title": "Sample source",

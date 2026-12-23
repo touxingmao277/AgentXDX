@@ -1,4 +1,4 @@
-"""评分规则 V1。缺失值不能被算作零，按事实汇总覆盖率。"""
+"""评分规则 V2。资料异常单列，所有实际调用仍计入用量与成本。"""
 
 from collections import Counter
 
@@ -68,12 +68,20 @@ def grade(row):
 
 def summarize(rows):
     rows = list(rows)
+    valid = [r for r in rows if not r.get("fixture_error")]
     good = [r for r in rows if r["ok"]]
-    reviews = [r for r in rows if r["reviews"]]
+    reviews = [r for r in valid if r["reviews"]]
     revised = [r for r in reviews if r["revisions"]]
     covered = sum(r["covered"] for r in good)
     facts = sum(r["facts"] for r in good)
     calls = [c for r in rows for c in r["calls"]]
+    sources = [
+        s
+        for r in rows
+        for step in r.get("searches", {}).values()
+        for s in step.get("results", [])
+        if s.get("grade")
+    ]
     totals = usage(calls)
     agents = {}
     for name in AGENTS:
@@ -88,7 +96,22 @@ def summarize(rows):
         **totals,
         "n": len(rows),
         "successes": len(good),
-        "success": ratio(len(good), len(rows)),
+        "valid": len(valid),
+        "fixture_errors": len(rows) - len(valid),
+        "success": ratio(len(good), len(valid)),
+        "overall_success": ratio(len(good), len(rows)),
+        "fixture_coverage": ratio(len(valid), len(rows)),
+        "search_count": sum(r.get("search_count", 0) for r in rows),
+        "official_share": ratio(sum(s["grade"] == "A" for s in sources), len(sources)),
+        "vendor_share": ratio(
+            sum(s.get("origin") == "vendor_candidate" for s in sources),
+            sum("origin" in s for s in sources),
+        ),
+        "review_pass": ratio(sum(r["reviews"][-1]["approved"] for r in good), len(good)),
+        "repair_success": ratio(
+            sum(len(r["reviews"]) > 1 and r["reviews"][-1]["approved"] for r in revised),
+            len(revised),
+        ),
         "covered": covered,
         "facts": facts,
         "coverage": ratio(covered, facts),

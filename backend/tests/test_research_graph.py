@@ -136,9 +136,9 @@ async def test_graph_completes_with_sources_and_bounded_critic_retry():
     searches = []
     stages = []
 
-    async def search(query):
+    async def search(query, ask, requests):
         searches.append(query)
-        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}], []
 
     async def progress(stage, message):
         stages.append(stage)
@@ -168,9 +168,9 @@ async def test_unresolved_assumption_does_not_trigger_research():
     ]
     searches = []
 
-    async def search(query):
+    async def search(query, ask, requests):
         searches.append(query)
-        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}], []
 
     async def progress(stage, message):
         pass
@@ -192,9 +192,9 @@ async def test_product_revision_does_not_repeat_search_or_analysis():
     searches = []
     stages = []
 
-    async def search(query):
+    async def search(query, ask, requests):
         searches.append(query)
-        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}], []
 
     async def progress(stage, message):
         stages.append((stage, message))
@@ -232,9 +232,9 @@ async def test_failed_node_can_resume_from_its_start_without_repeating_completed
     model.with_structured_output = with_one_failure
     searches = []
 
-    async def search(query):
+    async def search(query, ask, requests):
         searches.append(query)
-        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}]
+        return [{"title": "样例页面", "url": "https://example.com", "snippet": "任务看板"}], []
 
     async def progress(stage, message):
         pass
@@ -266,9 +266,9 @@ async def test_cancelled_graph_stops_before_the_next_agent():
         checks += 1
         return checks > 1
 
-    async def search(query):
+    async def search(query, ask, requests):
         searches.append(query)
-        return []
+        return [], []
 
     async def progress(stage, message):
         pass

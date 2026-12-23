@@ -90,12 +90,29 @@ class ProductProposal(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
 
 
+class SearchRequest(BaseModel):
+    competitor: str = Field(min_length=1, max_length=100)
+    question: str = Field(min_length=1, max_length=240)
+
+
+class Candidate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    official_domain: str = ""
+    aliases: list[str] = Field(default_factory=list, max_length=4)
+    evidence_focus: str = ""
+
+
+class Discovery(BaseModel):
+    candidates: list[Candidate] = Field(max_length=3)
+
+
 class Critique(BaseModel):
     approved: bool
     concerns: list[str] = Field(default_factory=list)
     unsupported_claims: list[str] = Field(default_factory=list)
     revision_request: str = ""
     revision_target: Literal["none", "research", "analysis", "product"] = "none"
+    search_requests: list[SearchRequest] = Field(default_factory=list, max_length=3)
 
 
 class MessageIntent(BaseModel):

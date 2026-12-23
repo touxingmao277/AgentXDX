@@ -4,7 +4,13 @@ from evals.metrics import summarize
 from evals.storage import baseline_key
 
 LABELS = {
-    "success": "任务成功率",
+    "success": "有效任务成功率",
+    "overall_success": "全量成功率（已结束题）",
+    "fixture_coverage": "资料可用率（Replay）",
+    "vendor_share": "候选厂商域名来源占比（已分类网页）",
+    "official_share": "A 级来源占比",
+    "review_pass": "最终审核通过率",
+    "repair_success": "返工修复成功率",
     "coverage": "事实引用覆盖率",
     "revision": "质疑返工率",
     "seconds": "成功题平均耗时（秒）",
@@ -14,7 +20,17 @@ LABELS = {
     "avg_cost": "单题模型费用",
     "cost": "模型费用合计",
 }
-RATES = {"success", "coverage", "revision"}
+RATES = {
+    "success",
+    "coverage",
+    "revision",
+    "overall_success",
+    "fixture_coverage",
+    "official_share",
+    "vendor_share",
+    "review_pass",
+    "repair_success",
+}
 
 
 def format_methods(stats):
@@ -60,6 +76,8 @@ def fmt(value, key="", delta=False):
 
 
 def regressions(old, row, same_currency):
+    if old.get("fixture_error") or row.get("fixture_error"):
+        return ["存在资料异常，跳过质量比较"]
     if old["ok"] and not row["ok"]:
         return ["从成功变为失败"]
     if not (old["ok"] and row["ok"]):
@@ -93,14 +111,18 @@ def render(run, reference=None):
     lines = [
         f"# AgentD 研究评测 · {run['id']}",
         "",
-        f"- 模式 {run['mode']} · V1 · {run['model']} · 并发 {run['concurrency']}",
+        f"- 模式 {run['mode']} · 评分 V{run['scoring']} · {run['model']}"
+        f" · 并发 {run['concurrency']}",
         f"- 结构化输出配置 {output_summary(run, current)}",
         f"- 流程与提示词版本 {run['prompt_hash'][:12]} · 模型费用币种 {currency}",
         f"- 已完成 {len(rows)}/{len(run['cases'])} · "
         + ("全量" if run["complete"] else "部分结果，不可设为基线"),
     ]
     if run["fixtures_hash"]:
-        lines.append(f"- 固定资料 {run['fixtures']} · {run['fixtures_hash'][:12]}")
+        lines.append(
+            f"- 固定资料 {run['fixtures']} · 格式 V{run.get('fixtures_format', 1)}"
+            f" · {run['fixtures_hash'][:12]}"
+        )
     if reference:
         if baseline_key(run) != baseline_key(reference):
             raise ValueError("模式、题集、评分规则或回放资料不一致，不能比较")
@@ -119,6 +141,8 @@ def render(run, reference=None):
         lines.append("- 尚未指定匹配基线。")
     lines += ["", "## 总览", "", "| 指标 | 对照 | 本轮 | 差值 |", "|---|---:|---:|---:|"]
     for key, name in LABELS.items():
+        if key == "fixture_coverage" and run["mode"] != "replay":
+            continue
         a, b = before.get(key), current[key]
         if "cost" in key and not same_currency:
             a = None
@@ -127,10 +151,12 @@ def render(run, reference=None):
     s = current
     lines += [
         "",
-        f"成功 {s['successes']}/{s['n']}，有来源事实 {s['covered']}/{s['facts']}，"
+        f"成功 {s['successes']}/{s['n']}，有效任务 {s['valid']}，资料异常 {s['fixture_errors']}，"
+        f"有来源事实 {s['covered']}/{s['facts']}，"
         f"无事实报告 {s['no_facts']}，返工 {s['revised']}/{s['reviewed']}，"
         f"返工后通过 {s['approved_after_revision']}，最终审核未通过 {s['unapproved']}。",
-        f"系统重试 {s['retries']} 次，失败耗时 {s['failed_seconds']:.2f} 秒。"
+        f"联网搜索请求 {s['search_count']} 次，系统重试 {s['retries']} 次，"
+        f"失败耗时 {s['failed_seconds']:.2f} 秒。"
         f"可计费调用 {s['priced_calls']}/{s['call_count']}，"
         f"已知费用小计 {fmt(s['known_cost'], 'cost') if s['priced_calls'] else '—'}。",
         "— 表示无数据、分母为零或用量不完整。只估算模型费用。引用覆盖率不验证证据内容。",
@@ -153,7 +179,7 @@ def render(run, reference=None):
         "| 题号 | 结果或错误 | 秒 | 引用 | 返工对象 | Token | 费用 | 输出模式 | 降级次数 |",
         "|---|---|---:|---:|---|---:|---:|---|---:|",
     ]
-    changes, failures, diagnostics = [], [], []
+    changes, failures, diagnostics, invalid, gaps = [], [], [], [], []
     for key, row in rows.items():
         status = "成功" if row["ok"] else row["error"]
         targets = ", ".join(r["target"] for r in row["revisions"]) or "—"
@@ -163,8 +189,12 @@ def render(run, reference=None):
             f"{fmt(row['tokens'])} | {fmt(row['cost'], 'cost')} | "
             f"{format_methods(row)} | {row.get('fallbacks', '—')} |"
         )
-        if not row["ok"]:
+        if row.get("fixture_error"):
+            invalid.append(f"- {key} · {status} · {' '.join(row['errors'])}")
+        elif not row["ok"]:
             failures.append(f"- {key} · {row['idea']} · {status} {' '.join(row['errors'])}")
+        for step in row.get("searches", {}).values():
+            gaps.extend(f"- {key} · {gap}" for gap in step.get("gaps", []))
         for detail in row.get("diagnostics", []):
             diagnostics.append(f"- {key} · {format_diagnostic(detail)}")
         if key in previous:
@@ -172,6 +202,14 @@ def render(run, reference=None):
             if issues:
                 changes.append(f"- {key} · {'、'.join(issues)}")
     lines += [
+        "",
+        "## 资料异常（不计入有效任务成功率）",
+        "",
+        *(invalid or ["无"]),
+        "",
+        "## 补搜证据缺口",
+        "",
+        *(gaps or ["无"]),
         "",
         "## 失败任务",
         "",

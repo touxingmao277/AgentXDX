@@ -12,7 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
 from langchain_openai.chat_models.base import OpenAITimeoutError
 from sqlalchemy import text
 
-from backend.app.agents.schemas import Competitor, Fact, evidence_ids
+from backend.app.agents.schemas import Competitor, Fact, SearchRequest, evidence_ids
 from backend.app.workers import research
 from evals import metrics, runner, storage
 from evals.execution import NoFixture, Trace
@@ -53,10 +53,10 @@ def test_citations_need_valid_evidence_and_legacy_refs_are_not_inherited():
 
 async def test_missing_supplement_never_falls_back_to_live():
     trace = Trace({"first": {"results": []}}, "no-network", None)
-    assert await trace.search("first") == []
+    assert await trace.search({"idea": "first"}, None, []) == ([], [])
     trace.observe("revise", {"target": "research"})
     with pytest.raises(NoFixture):
-        await trace.search("second")
+        await trace.search({}, None, [SearchRequest(competitor="A", question="second")])
 
 
 def test_incomplete_usage_not_zero():
@@ -189,7 +189,13 @@ async def test_batch_resume_baselines_replay_and_compare(local_files, monkeypatc
     assert live["summary"]["coverage"] is None
     assert runner.main(["--baseline", run_id]) == 0
     assert storage.baseline(live)["id"] == run_id
-    await runner.start(parse(["--mode", "replay", "--cases", "case_001"]))
+    # 历史 Live 快照仍可通过显式编号读取，不再自动成为默认资料。
+    items = {"case_001": {"first": {"results": [{"title": "A"}]}}}
+    storage.save(
+        runner.FIXTURES / f"{run_id}.json",
+        {"items": items, "dataset": storage.DATA_HASH, "hash": storage.digest(items)},
+    )
+    await runner.start(parse(["--mode", "replay", "--fixtures", run_id, "--cases", "case_001"]))
     replay = storage.load_run(next(p.name for p in storage.RESULTS.iterdir() if p.name != run_id))
     assert replay["fixtures"] == run_id and storage.baseline(replay) is None
     with pytest.raises(ValueError):
@@ -212,7 +218,7 @@ async def test_batch_resume_baselines_replay_and_compare(local_files, monkeypatc
 async def test_first_request_timeout_and_invalid_output(local_files, monkeypatch, capsys):
     queries = []
 
-    async def search(query, url):
+    async def search(query, url, *, max_results):
         queries.append(query)
         return [{"title": "A", "url": "https://example.org", "snippet": "证据"}]
 
@@ -241,7 +247,7 @@ async def test_first_request_timeout_and_invalid_output(local_files, monkeypatch
 
     monkeypatch.setattr(research.ChatOpenAI, "_agenerate", invalid)
     async with runner.environment() as env:
-        bad = await runner.execute(env, storage.dataset()["case_001"], row["searches"], "", None)
+        bad = await runner.execute(env, storage.dataset()["case_001"], None, "local", None)
     assert bad["error"] == "structured_output" and bad["retries"] == 0
     assert bad["diagnostics"][0]["operation"] == "structured_output"
     assert "private detail" not in capsys.readouterr().out
@@ -254,14 +260,20 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
     seen = []
     prompts = []
 
-    async def fake_search(query, url):
+    async def fake_search(query, url, *, max_results, **filters):
         seen.append(query)
-        return [{"title": "A", "url": "https://example.org", "snippet": "证据"}]
+        page = "extra" if "官方文档" in query else "info" if "官网" in query else "first"
+        snippet = (
+            "本地录音上传时长上限为十分钟" if "本地录音上传时长上限" in query else f"证据 {page}"
+        )
+        return [{"title": "A", "url": f"https://example.org/{page}", "snippet": snippet}]
 
     async def fake_generate(self, messages, **kwargs):
         prompt = messages[-1].content
         prompts.append(prompt)
-        if "你是竞品研究员" in prompt:
+        if "你是竞品发现助手" in prompt:
+            parsed = {"candidates": [{"name": "A", "official_domain": "example.org"}]}
+        elif "你是竞品研究员" in prompt:
             parsed = {
                 "competitors": [
                     {
@@ -280,6 +292,7 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
                 "approved": False,
                 "revision_request": "补充证据",
                 "revision_target": "research",
+                "search_requests": [{"competitor": "A", "question": "本地录音上传时长上限"}],
             }
         msg = AIMessage(
             content="",
@@ -298,9 +311,11 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         row = await runner.execute(env, case, None, "local", flat_price)
         assert row["ok"], row
         assert set(row["searches"]) == {"first", "revision"}
-        assert row["tokens"] == 880
-        assert row["output_methods"] == {"json_schema": 8} and row["fallbacks"] == 0
-        assert row["cost"] == pytest.approx(8 * 140 / 1_000_000)
+        assert "本地录音上传时长上限" in seen[-1]
+        assert [s["id"] for s in row["report"]["sources"]] == ["S1", "S2", "S3"]
+        assert row["tokens"] == 990
+        assert row["output_methods"] == {"json_schema": 9} and row["fallbacks"] == 0
+        assert row["cost"] == pytest.approx(9 * 140 / 1_000_000)
         assert row["coverage"] == pytest.approx(2 / 3)
         assert row["revisions"] == [{"target": "research", "reason": "补充证据"}]
         assert not any("飞书妙记" in prompt for prompt in prompts)
@@ -309,10 +324,11 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
             runner.execute(env, case, {"first": row["searches"]["first"]}, "no-network", None),
         )
         assert not missing["ok"] and missing["error"] == "missing_revision_fixture"
+        assert missing["fixture_error"]
         assert missing["tokens"] == 440
         assert replay["ok"] and replay["tokens"] == 880 and replay["cost"] is None
         assert metrics.summarize([row, replay])["revision"] == 1
-        assert len(seen) == 2
+        assert len(seen) == row["search_count"] == 3
         attempts = 0
 
         async def temporary_failure(self, messages, **kwargs):
@@ -331,11 +347,11 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         assert len(retried["revisions"]) == 1
         assert retried["diagnostics"][0]["failed_stage"] == "analysis"
 
-        async def temporary_search_failure(query, url):
+        async def temporary_search_failure(query, url, *, max_results, **filters):
             if not seen:
                 seen.append(query)
                 raise httpx.ReadTimeout("timeout")
-            return await fake_search(query, url)
+            return await fake_search(query, url, max_results=max_results)
 
         seen.clear()
         monkeypatch.setattr(research, "_search_with_mcp", temporary_search_failure)
@@ -344,7 +360,7 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         assert recovered["ok"] and recovered["retries"] == 1
         assert recovered["diagnostics"][0]["operation"] == "search"
         assert recovered["diagnostics"][0]["error_code"] == "tavily_search"
-        assert len(seen) == 3 and seen[0] == seen[1] != seen[2]
+        assert len(seen) == 4 and seen[0] == seen[1] != seen[2]
         async with env[0]() as db:
             assert await db.scalar(text("select count(*) from public.sessions")) == original
 
@@ -352,14 +368,24 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
     monkeypatch.setattr(research, "_search_with_mcp", fake_search)
     parse = runner.parser().parse_args
     seen.clear()
+    assert await runner.start(parse(["--prepare-fixtures"])) == 0
+    assert len(seen) == 90
+    seen.clear()
     for mode in ("live", "replay"):
         assert await runner.start(parse(["--mode", mode, "--concurrency", "4"])) == 0
         runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
         full = next(run for run in runs if run["mode"] == mode)
         assert full["complete"] and full["summary"]["successes"] == 30
-        assert full["summary"]["tokens"] == 30 * 880
+        assert full["summary"]["tokens"] == 30 * (990 if mode == "live" else 880)
+        assert full["summary"]["search_count"] == (90 if mode == "live" else 0)
+        if mode == "replay":
+            first = full["rows"]["case_001"]
+            assert first["searches"]["revision"]["results"] == []
+            assert any("固定资料未匹配到" in gap for gap in first["report"]["limitations"])
+            assert [s["id"] for s in first["report"]["sources"]] == ["S1", "S2"]
+            assert full["summary"]["fixture_errors"] == 0
         assert full["summary"]["coverage"] == pytest.approx(2 / 3)
-        assert len(seen) == 60
+        assert len(seen) == 90
         storage.promote(full)
     assert await runner.start(parse(["--mode", "replay", "--cases", "case_002"])) == 0
     runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
@@ -367,4 +393,4 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
     assert partial["baseline"] == full["id"]
     doc = (storage.run_dir(partial["id"]) / "report.md").read_text(encoding="utf8")
     assert "case_002" in doc and "case_001" not in doc and full["id"] in doc
-    assert len(seen) == 60
+    assert len(seen) == 90

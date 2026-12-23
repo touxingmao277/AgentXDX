@@ -6,7 +6,7 @@ from functools import partial
 
 from backend.app.agents.schemas import Candidate, SearchRequest
 from backend.app.agents.structured import invoke_structured
-from backend.app.orchestration.search_quality import missing_topic
+from backend.app.orchestration.search_quality import missing_topics
 from backend.app.orchestration.web_search import (
     GRADES,
     clean,
@@ -220,12 +220,10 @@ async def collect_one(case, trace, method):
     ask = partial(invoke_structured, model, method=method, observe=trace.observe)
     live = trace.live
     core = await live.initial(case, ask)
+    topics = missing_topics(case["research_focus"], live.candidates, core)
     requests = [
-        SearchRequest(
-            competitor=c.name,
-            question=missing_topic(case["research_focus"], c, core),
-        )
-        for c in live.candidates
+        SearchRequest(competitor=c.name, question=question)
+        for c, question in zip(live.candidates, topics)
     ]
     extra = await live.supplement(requests, core, preparing=True, focus=case["research_focus"])
     return dict(

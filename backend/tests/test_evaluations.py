@@ -377,7 +377,7 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         runs = [storage.read(p) for p in storage.RESULTS.glob("*/result.json")]
         full = next(run for run in runs if run["mode"] == mode)
         assert full["complete"] and full["summary"]["successes"] == 30
-        assert full["summary"]["tokens"] == 30 * (990 if mode == "live" else 440)
+        assert full["summary"]["tokens"] == 30 * (990 if mode == "live" else 880)
         assert full["summary"]["search_count"] == (90 if mode == "live" else 0)
         if mode == "replay":
             manifest, _, errors = runner.fixtures_v2.load(runner.FIXTURES, full["fixtures"])
@@ -388,7 +388,7 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
             assert any("固定资料未匹配到" in gap for gap in first["report"]["limitations"])
             assert [s["id"] for s in first["report"]["sources"]] == ["S1", "S2"]
             assert full["summary"]["fixture_errors"] == 0
-            assert full["summary"]["revision_stopped"] == 30
+            assert full["summary"]["revision_stopped"] == 0
             assert full["summary"]["review_pass"] == 0
         assert full["summary"]["coverage"] == pytest.approx(2 / 3)
         assert len(seen) == 90

@@ -10,6 +10,7 @@ RESEARCH_FIELDS = re.compile(
     re.I,
 )
 SECTIONS = {"research": "findings", "analysis": "analysis", "product": "proposal"}
+HARD_TEXT = re.compile(r"\d+(?:\.\d+)?[%％]|准确率|最广泛")
 
 
 def actionable(request):
@@ -42,16 +43,41 @@ def relevant_claims(state, review):
 
 def enforce(result, state):
     """将可执行的未解决项视为阻断，普通 concerns 可保留为非阻断限制。"""
+    exhausted = bool(state.get("revision_no_new_evidence"))
+    if exhausted and result.search_requests:
+        # 补搜已经尝试过且没有新增证据，剩余缺口只能作为限制，不再阻断。
+        result.concerns.extend(
+            f"未能在固定资料中补充：{item.competitor} {item.question}"
+            for item in result.search_requests
+        )
+        result.search_requests = []
+    if exhausted and result.unsupported_claims:
+        # 只保留仍存在于当前研究/分析事实中的待移除断言，避免旧返工要求重复阻断。
+        present = [fact for _, fact in claims(state)]
+
+        def still_present(issue):
+            issue_key = compact(issue)
+            return bool(issue_key) and any(
+                issue_key in compact(fact["text"])
+                or compact(fact["text"]) in issue_key
+                or len(keywords(issue) & keywords(fact["text"]))
+                >= max(3, len(keywords(issue)) * 0.65)
+                for fact in present
+            )
+
+        result.unsupported_claims = [
+            issue for issue in result.unsupported_claims if still_present(issue)
+        ]
     checks = state.get("research_checks", []) + state.get("analysis_checks", [])
     # 被移除的错引、无效编号、缺少来源的量化结论不能被模型的通过标志掩盖。
     blocking = [
         c
         for c in checks
-        if not c["supported"]
-        and (
-            c["wrong"] or c["invalid"] or re.search(r"\d+(?:\.\d+)?[%％]|准确率|最广泛", c["text"])
-        )
+        if not c["supported"] and (c["wrong"] or c["invalid"] or HARD_TEXT.search(c["text"]))
     ]
+    # 已做过一轮返工后，仍保留来源的硬错误或数字/绝对化断言继续阻断；
+    # 错引已从事实中移除、仅剩待核实表述的情况改为限制说明。
+    hard_blocking = [c for c in blocking if c.get("retained") or HARD_TEXT.search(c["text"])]
     if blocking:
         result.approved = False
         result.unsupported_claims = list(
@@ -93,6 +119,30 @@ def enforce(result, state):
         if any(f in previous["blocked"] for _, f in claims(state)):
             result.approved = False
             result.concerns.append("上一轮要求修正的事实与引用仍未变化")
+    if (
+        previous
+        and not hard_blocking
+        and state.get(SECTIONS[previous["target"]]) != previous["section"]
+        and not any(f in previous["blocked"] for _, f in claims(state))
+    ):
+        # 已完成一轮返工。真正的硬错误仍由上面的 blocking/hard_blocking 拦截；
+        # 其余模型仍存疑的表述降级为限制说明，不再阻断最终报告。
+        if result.unsupported_claims:
+            result.concerns.extend(
+                f"未能在现有资料中核实：{claim}" for claim in result.unsupported_claims
+            )
+            result.unsupported_claims = []
+        if result.search_requests:
+            result.concerns.extend(
+                f"未能在现有资料中补充：{item.competitor} {item.question}"
+                for item in result.search_requests
+            )
+            result.search_requests = []
+        if actionable(result.revision_request):
+            result.concerns.append(f"未能解决：{result.revision_request}")
+        result.approved = True
+        result.revision_target = "none"
+        result.revision_request = ""
     if result.approved:
         result.revision_target = "none"
         result.revision_request = ""

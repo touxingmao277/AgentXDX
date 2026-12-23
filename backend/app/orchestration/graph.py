@@ -44,6 +44,7 @@ class ResearchState(TypedDict, total=False):
     analysis_checks: list[dict]
     before_revision: dict
     revision_stopped: bool
+    revision_no_new_evidence: bool
 
 
 async def _ensure_not_cancelled(check_cancelled: Callable[[], Awaitable[bool]] | None) -> None:
@@ -174,19 +175,13 @@ def build_research_graph(
         for warning in warnings:
             await progress("research", warning)
         sources = number_sources(state.get("sources", []), results, hits)
-        if (
+        no_new_evidence = bool(
             state.get("revision_request")
             and not edit_only
             and len(sources) == len(state.get("sources", []))
-        ):
-            await progress("research", "没有新增证据，记录缺口并停止重复生成")
-            findings = ResearchFindings.model_validate(state["findings"])
-            findings.evidence_gaps = unique_gaps(
-                findings.evidence_gaps
-                + warnings
-                + ["本轮未获得新增证据，已停止返工，未核实的断言不能作为结论。"]
-            )
-            return {"findings": _json(findings), "revision_stopped": True}
+        )
+        if no_new_evidence:
+            await progress("research", "本轮补搜未获得新增证据，改为删除或收窄无依据断言")
         if not sources and source_mode != "web":
             raise KnowledgeError("，".join(warnings) or "资料不足，无法生成研究报告")
         await progress("research", f"搜索完成，找到 {len(sources)} 条资料，正在识别竞品")
@@ -207,11 +202,21 @@ def build_research_graph(
             f"研究重点：{state.get('research_focus', '')}\n"
             f"搜索资料：{context(sources, query)}"
         )
+        if no_new_evidence:
+            prompt += (
+                "\n本轮补搜没有新增证据。你必须基于现有资料重写竞品事实：删除或收窄无法由资料支持的内容，"
+                "不得保留或换说法保留未证实的数字、绝对化结论和推断，也不得新增没有来源的事实；"
+                "上一轮要求补充证据但资料没有提供的内容，只能写入 evidence_gaps，不能编造。\n"
+                f"必须移除或收窄的断言：{state.get('critique', {}).get('unsupported_claims', [])}"
+            )
         findings = await ask(ResearchFindings, prompt)
         await progress("research", f"已整理 {len(findings.competitors)} 款候选竞品及来源")
         findings.evidence_gaps.extend(warnings)
         checks = verify(findings, sources)
-        return {"sources": sources, "findings": _json(findings), "research_checks": checks}
+        updated = {"sources": sources, "findings": _json(findings), "research_checks": checks}
+        if no_new_evidence:
+            updated["revision_no_new_evidence"] = True
+        return updated
 
     async def analyze(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
@@ -250,12 +255,12 @@ def build_research_graph(
         await _ensure_not_cancelled(check_cancelled)
         await progress("critique", "正在检查来源与未验证假设")
         evidence = context(state["sources"], state["idea"], state["findings"], state["analysis"])
-        result = await ask(
-            Critique,
+        prompt = (
             guard + "你是严格的证据审查者。逐条核对竞品及比较事实的来源编号与对应摘录，"
             "列出未经支持的断言、"
-            "冲突和资料缺口。只有发现会影响核心结论、且能具体修复的问题才建议返工；"
-            "尚需访谈验证的假设或无法解决的资料缺口直接列出，不应触发返工。"
+            "冲突和资料缺口。只有发现会影响核心结论、且能用公开资料补充或能具体修正的错误才建议返工；"
+            "尚需访谈验证的假设、需要内部资料的细节或非核心的补充要求，直接写入 concerns，"
+            "不阻断通过，也不要放进 search_requests 或 unsupported_claims。"
             "revision_target 只能是 none、research、analysis、product；"
             "改竞品概览、用户、功能、差异点回 research，改比较回 analysis，改方案回 product。"
             "只在需要新证据时给出最多三条 search_requests。每条只问一个动作和对象，"
@@ -267,8 +272,17 @@ def build_research_graph(
             f"上轮要求：{state.get('revision_request', '')}\n"
             f"来源：{evidence}\n"
             f"竞品：{state.get('findings', {})}\n"
-            f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}",
+            f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}"
         )
+        if state.get("revision_no_new_evidence"):
+            prompt += (
+                "\n上一轮补搜没有获得新增证据。本轮不得再提出 search_requests；"
+                "请核对上一轮要求删除或收窄的断言是否已从事实字段消失。"
+                "仍无法用现有资料确认的细节写入 concerns，不阻断通过；"
+                "但如果报告中仍有作为确定事实保留且没有依据的核心断言，"
+                "仍需不通过并在 unsupported_claims 列出原句。"
+            )
+        result = await ask(Critique, prompt)
         await progress("critique", "来源检查完成，正在判断是否需要补充资料")
         enforce(result, state)
         if observe:

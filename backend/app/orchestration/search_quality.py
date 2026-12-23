@@ -349,12 +349,13 @@ def facets(focus):
     return [s.strip() for s in re.split(r"[、，,；;。？！\n]", focus) if keywords(s)]
 
 
-def missing_topic(focus, candidate, core):
-    """按当前竞品已有证据选择主题，优先补齐未覆盖的流程动作。"""
+def _missing_topic(focus, candidate, core, used=()):
+    """返回补充搜索词和选中的基础主题。"""
     rows = [r for r in core if r["competitor"] == candidate.name]
     topics = facets(focus)
+    hint = candidate.evidence_focus.strip()
     if not topics:
-        return candidate.evidence_focus[:90] or focus[:90]
+        return (hint[:90] or focus[:90]), None
 
     def priority(topic):
         count = sum(bool(match_score(topic, "", r["snippet"])) for r in rows)
@@ -363,13 +364,32 @@ def missing_topic(focus, candidate, core):
                 r"转订单|转采购|转人工|转为|触发|冲突|撤销|恢复|生成|同步|核销|审批进度", topic
             )
         )
-        return (count, not action)
+        overlap = len(keywords(topic) & keywords(hint))
+        # 同一批竞品尽量覆盖不同主题，避免三个产品都补搜同一个泛词。
+        return (compact(topic) in used, count, not action, -overlap)
 
     topic = min(topics, key=priority)
-    hint = candidate.evidence_focus.strip()
-    if hint and len(keywords(topic) & keywords(hint)) >= 2 and topic not in hint:
-        topic += " " + hint[:35]
-    return topic[:110]
+    question = topic
+    if hint and compact(hint) not in compact(topic):
+        question += " " + hint[:80]
+    return question[:180], topic
+
+
+def missing_topic(focus, candidate, core, used=()):
+    """按当前竞品已有证据选择主题，优先补齐未覆盖的流程动作。"""
+    return _missing_topic(focus, candidate, core, used)[0]
+
+
+def missing_topics(focus, candidates, core):
+    """为一组竞品分别选择补充主题，同一题内尽量不重复。"""
+    used = set()
+    result = []
+    for candidate in candidates:
+        question, topic = _missing_topic(focus, candidate, core, used)
+        result.append(question)
+        if topic:
+            used.add(compact(topic))
+    return result
 
 
 def relevant(row, focus):

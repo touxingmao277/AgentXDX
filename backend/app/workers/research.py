@@ -17,6 +17,7 @@ from backend.app.application.task_errors import (
     ModelConfigurationError,
     TaskCancelled,
     classify_task_error,
+    http_status,
 )
 from backend.app.config import get_settings
 from backend.app.domain.models import Message, Report, Source, Task
@@ -127,7 +128,8 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             model=settings.openai_model,
             temperature=0,
             timeout=90,
-            **({"callbacks": [evaluation], "max_retries": 0} if evaluation else {}),
+            max_retries=0,  # 统一由 ARQ 重试，避免 SDK 在每次任务尝试内再次重发。
+            **({"callbacks": [evaluation]} if evaluation else {}),
         )
 
         async def search_documents(query):
@@ -142,6 +144,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                 checkpointer=checkpointer,
                 check_cancelled=check_cancelled,
                 observe=evaluation.observe if evaluation else None,
+                output_method=settings.openai_structured_output_method,
                 source_mode=task_input.get("source_mode", "web"),
                 search_documents=search_documents,
                 replay=bool(evaluation and evaluation.replay),
@@ -202,9 +205,6 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                 int((time.monotonic() - started_at) * 1000),
             )
     except Exception as exc:
-        if evaluation:
-            evaluation.stage("error")
-            evaluation.errors.append(type(exc).__name__)
         if isinstance(exc, TaskCancelled):
             async with sessions() as db:
                 task = await db.get(Task, task_uuid)
@@ -223,16 +223,37 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
             )
             return
 
-        logger.exception(
-            "研究任务异常 task_id=%s session_id=%s stage=%s attempt=%s",
-            task_uuid,
-            session_id,
-            current_stage,
-            job_try,
-        )
         failure = classify_task_error(exc, current_stage)
         retry = is_retryable_error(exc) and job_try <= len(RETRY_DELAYS)
         delay = RETRY_DELAYS[job_try - 1] if retry else None
+        # 只记录异常类型，避免把模型响应、提示词或带凭据的 URL 写入日志。
+        cause = exc
+        chain = []
+        status = None
+        while cause is not None and len(chain) < 6:
+            chain.append(type(cause).__name__)
+            status = status or http_status(cause)
+            cause = cause.__cause__
+        detail = {
+            "failed_stage": current_stage,
+            "operation": failure.operation,
+            "error_code": failure.code,
+            "exceptions": chain,
+            "http_status": status,
+            "attempt": job_try,
+            "delay_seconds": delay,
+        }
+        if evaluation:
+            evaluation.record_error(detail)
+        else:
+            logger.log(
+                logging.WARNING if retry else logging.ERROR,
+                "研究任务异常 task_id=%s session_id=%s detail=%s",
+                task_uuid,
+                session_id,
+                detail,
+                exc_info=failure.code == "unknown_error",
+            )
         async with sessions() as db:
             task = await db.get(Task, task_uuid)
             if task is not None and task.status != "cancelled":
@@ -251,12 +272,7 @@ async def run_research_task(ctx: dict, task_id: str) -> None:
                     )
                     if retry
                     else "研究任务失败",
-                    {
-                        "error": failure.message,
-                        "error_code": failure.code,
-                        "attempt": job_try,
-                        "delay_seconds": delay,
-                    },
+                    {"error": failure.message, **detail},
                 )
         if retry and not await check_cancelled():
             raise Retry(defer=delay)

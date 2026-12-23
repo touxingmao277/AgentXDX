@@ -12,7 +12,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app import config
-from backend.app.agents import schemas
+from backend.app.agents import schemas, structured
 from backend.app.orchestration import graph
 from evals import storage
 from evals.execution import environment, execute
@@ -52,9 +52,10 @@ def version(settings):
         "dataset": storage.DATA_HASH,
         "scoring": 1,
         "prompt_hash": storage.digest(
-            [Path(m.__file__).read_text(encoding="utf-8") for m in (schemas, graph)]
+            [Path(m.__file__).read_text(encoding="utf-8") for m in (schemas, graph, structured)]
         ),
         "model": settings.openai_model,
+        "structured_output_method": settings.openai_structured_output_method,
         "provider_hash": storage.digest(settings.openai_base_url),
         "temperature": 0,
         "price": price_for(settings.openai_model),
@@ -102,7 +103,7 @@ def prepare(args, dataset, settings):
         if run.get("finished_at"):
             raise ValueError("本轮已经结束，失败题也已存档，无需续跑")
         if any(run[k] != value for k, value in meta.items()):
-            raise ValueError("模型、提示词、评分规则、题集或价格已改变，请新开一轮")
+            raise ValueError("模型、输出模式、提示词、评分规则、题集或价格已改变，请新开一轮")
         if run["mode"] == "replay":
             _, checksum, fixtures = read_fixtures(run["fixtures"], run["cases"])
             if checksum != run["fixtures_hash"]:

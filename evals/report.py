@@ -17,6 +17,38 @@ LABELS = {
 RATES = {"success", "coverage", "revision"}
 
 
+def format_methods(stats):
+    return (
+        "、".join(f"{name} × {count}" for name, count in stats.get("output_methods", {}).items())
+        or "—"
+    )
+
+
+def output_summary(run, stats):
+    if "structured_output_method" not in run:
+        return "旧版未记录"
+    return (
+        f"{run['structured_output_method']} · 实际请求 {format_methods(stats)} · "
+        f"降级 {stats['fallbacks']} 次"
+    )
+
+
+def format_diagnostic(detail):
+    labels = {
+        "search": "搜索资料",
+        "model_request": "模型请求",
+        "structured_output": "结构化输出解析",
+    }
+    operation = labels.get(detail["operation"], detail["operation"])
+    status = f" HTTP {detail['http_status']}" if detail["http_status"] else ""
+    delay = detail["delay_seconds"]
+    action = f"{delay} 秒后自动重试" if delay is not None else "停止"
+    return (
+        f"{detail['failed_stage']} · 第 {detail['attempt']} 次尝试 · {operation}失败 · "
+        f"{detail['error_code']}{status} · {' → '.join(detail['exceptions'])} · {action}"
+    )
+
+
 def fmt(value, key="", delta=False):
     if value is None:
         return "—"
@@ -62,6 +94,7 @@ def render(run, reference=None):
         f"# AgentD 研究评测 · {run['id']}",
         "",
         f"- 模式 {run['mode']} · V1 · {run['model']} · 并发 {run['concurrency']}",
+        f"- 结构化输出配置 {output_summary(run, current)}",
         f"- 流程与提示词版本 {run['prompt_hash'][:12]} · 模型费用币种 {currency}",
         f"- 已完成 {len(rows)}/{len(run['cases'])} · "
         + ("全量" if run["complete"] else "部分结果，不可设为基线"),
@@ -77,6 +110,7 @@ def render(run, reference=None):
         before = summarize(previous[k] for k in rows)
         same_currency = currency == (reference["price"] or {}).get("currency")
         lines.append(f"- 对照 {reference['id']} · {reference['model']} · 仅比较同一批题")
+        lines.append(f"- 对照输出配置 {output_summary(reference, before)}")
         if reference["price"] != run["price"]:
             lines.append("- 价格配置不同，费用变化包含单价影响。币种不同时隐藏对照费用。")
         if reference["concurrency"] != run["concurrency"]:
@@ -116,20 +150,23 @@ def render(run, reference=None):
         "",
         "## 逐题结果",
         "",
-        "| 题号 | 结果或错误 | 秒 | 引用 | 返工对象 | Token | 费用 |",
-        "|---|---|---:|---:|---|---:|---:|",
+        "| 题号 | 结果或错误 | 秒 | 引用 | 返工对象 | Token | 费用 | 输出模式 | 降级次数 |",
+        "|---|---|---:|---:|---|---:|---:|---|---:|",
     ]
-    changes, failures = [], []
+    changes, failures, diagnostics = [], [], []
     for key, row in rows.items():
         status = "成功" if row["ok"] else row["error"]
         targets = ", ".join(r["target"] for r in row["revisions"]) or "—"
         lines.append(
             f"| {key} | {status} | {row['seconds']:.2f} | "
             f"{row['covered']}/{row['facts']} | {targets} | "
-            f"{fmt(row['tokens'])} | {fmt(row['cost'], 'cost')} |"
+            f"{fmt(row['tokens'])} | {fmt(row['cost'], 'cost')} | "
+            f"{format_methods(row)} | {row.get('fallbacks', '—')} |"
         )
         if not row["ok"]:
             failures.append(f"- {key} · {row['idea']} · {status} {' '.join(row['errors'])}")
+        for detail in row.get("diagnostics", []):
+            diagnostics.append(f"- {key} · {format_diagnostic(detail)}")
         if key in previous:
             issues = regressions(previous[key], row, same_currency)
             if issues:
@@ -139,6 +176,10 @@ def render(run, reference=None):
         "## 失败任务",
         "",
         *(failures or ["无"]),
+        "",
+        "## 异常与重试记录",
+        "",
+        *(diagnostics or ["无记录"]),
         "",
         "## 退步与需复核的变化",
         "",

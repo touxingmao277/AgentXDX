@@ -2,11 +2,34 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import HTTPException
+from langchain_openai.chat_models.base import OpenAIConnectionError, OpenAITimeoutError
 
 from backend.app.api import tasks as task_api
 from backend.app.application.retry import RETRY_DELAYS, is_retryable_error, is_task_stale
+from backend.app.application.task_errors import (
+    StructuredOutputError,
+    TavilySearchError,
+    classify_task_error,
+)
+
+
+def test_langchain_request_errors_and_search_preserve_failure_source():
+    request = httpx.Request("POST", "https://example.invalid")
+    timeout = OpenAITimeoutError(request)
+    connection = OpenAIConnectionError(request=request)
+    for error, code in [(timeout, "task_timeout"), (connection, "model_connection")]:
+        assert is_retryable_error(error)
+        failure = classify_task_error(error, "research")
+        assert (failure.code, failure.operation) == (code, "model_request")
+    search = TavilySearchError()
+    search.__cause__ = httpx.ReadTimeout("timeout")
+    assert is_retryable_error(search)
+    failure = classify_task_error(search, "research")
+    assert (failure.code, failure.operation) == ("tavily_search", "search")
+    assert not is_retryable_error(StructuredOutputError())
 
 
 def test_temporary_network_and_service_errors_can_be_retried():

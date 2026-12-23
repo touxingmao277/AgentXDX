@@ -23,8 +23,9 @@ async def test_intent_classifier_uses_session_context(monkeypatch, question, cla
         def __init__(self, **kwargs):
             pass
 
-        def with_structured_output(self, schema):
+        def with_structured_output(self, schema, *, method):
             assert schema is MessageIntent
+            assert method == "function_calling"
             return FakeStructured()
 
     class FakeRows:
@@ -45,7 +46,12 @@ async def test_intent_classifier_uses_session_context(monkeypatch, question, cla
     monkeypatch.setattr(
         conversation,
         "get_settings",
-        lambda: SimpleNamespace(openai_api_key="test", openai_model="test", openai_base_url=""),
+        lambda: SimpleNamespace(
+            openai_api_key="test",
+            openai_model="test",
+            openai_base_url="",
+            openai_structured_output_method="function_calling",
+        ),
     )
     result = await conversation.classify_message(
         uuid4(), conversation.FollowUpRequest(content=question), FakeDB()

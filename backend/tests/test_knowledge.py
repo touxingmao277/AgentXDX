@@ -308,7 +308,7 @@ async def test_session_documents_and_research(models, monkeypatch):
     class Model(FakeModel):
         reviews = 0
 
-        def with_structured_output(self, schema):
+        def with_structured_output(self, schema, *, method):
             if schema == Critique and self.reviews == 0:
                 self.reviews += 1
                 return SimpleNamespace(
@@ -320,7 +320,7 @@ async def test_session_documents_and_research(models, monkeypatch):
                         )
                     )
                 )
-            return super().with_structured_output(schema)
+            return super().with_structured_output(schema, method=method)
 
         async def ainvoke(self, messages):
             return SimpleNamespace(content="采购组长 [D1]")

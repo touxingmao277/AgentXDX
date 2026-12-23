@@ -39,6 +39,7 @@ if (-not (Test-Path -LiteralPath .env)) {
 OPENAI_API_KEY=
 OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 OPENAI_MODEL=qwen-plus
+OPENAI_STRUCTURED_OUTPUT_METHOD=auto
 
 # 文档入库、向量检索和语义记忆
 EMBEDDING_API_KEY=
@@ -59,6 +60,23 @@ TAVILY_API_KEY=
 **三组配置互相独立。** 即使基础地址相同，也要分别填入对应的密钥。嵌入模型必须支持 1024 维。仅用会话资料时可留空 Tavily 密钥。使用其他地域或业务空间专属域名时，按实际服务商和地域配置地址、密钥及[模型价格](#模型价格与费用估算)。
 
 旧版升级时，确认已补填 `EMBEDDING_API_KEY` 和 `EMBEDDING_BASE_URL`。只填聊天密钥会导致文档无法向量化，普通聊天仍可以使用会话历史与摘要。如果终端需要临时覆盖项目里已成对配置的地址和密钥，请同时设置该模型的两项环境变量。
+
+#### 聊天模型的结构化输出
+
+`OPENAI_STRUCTURED_OUTPUT_METHOD` 默认为 `auto`，已有 `.env` 可以不填。它控制消息意图分类和四个研究 Agent 的结构化请求。普通文本对话、文档问答正文、嵌入和重排均不受影响。
+
+| 配置值 | 行为 |
+| --- | --- |
+| `auto` | 优先复用已验证的模式。未知模型按 `json_schema` → `function_calling` → `json_mode` 尝试 |
+| `json_schema` | 向模型服务提交 JSON Schema，要求按字段定义生成结果 |
+| `function_calling` | 将字段定义作为工具参数，从返回的工具调用中解析数据，不实际执行工具 |
+| `json_mode` | 使用 JSON Object 输出，将字段定义写入系统消息 |
+
+三种固定模式均只使用指定方式。所有模式都保留 Pydantic 本地校验。若服务能接受请求却忽略格式要求，或只返回笼统的参数错误，可按该服务支持的能力手动固定模式。
+
+- 在百炼官方 DashScope 接口上，`qwen-plus` 的自动模式优先使用[非思考模式下的 JSON Object](https://help.aliyun.com/zh/model-studio/qwen-structured-output)，若明确不支持，再尝试工具调用。其他服务不会收到百炼的 `enable_thinking` 参数。
+- `auto` 仅在 HTTP 400 或 422 明确指出当前格式或工具调用参数不受支持时切换。超时、限流和服务端临时错误走任务重试。鉴权失败、Schema 定义错误和返回内容校验失败都不会触发模式降级。
+- 按服务基础地址和模型名在进程内缓存通过校验的模式。API、Worker 和命令行评测各自维护缓存，进程退出后清空。手动固定模式会跳过缓存。
 
 ### 2. 构建并启动
 
@@ -225,6 +243,10 @@ uv run python -m evals.retrieval --baseline RUN_ID
 
 确认 `OPENAI_MODEL` 与 [pricing.json](evals/pricing.json) 中的模型名完全一致。研究评测使用[聊天模型阶梯单价](#研究评测如何计费)，不调用文档向量化和重排服务。
 
+对比模型或提示词时，先确认[结构化输出配置](#聊天模型的结构化输出)。`report.md` 在总览和逐题结果中列出实际请求模式及降级次数，对照报告也显示基线使用的模式。模式切换会增加请求次数，与任务重试和质疑返工分别计数。若服务未返回部分请求的用量，完整费用会显示为未知。
+
+`result.json` 的 `structured_output_method` 保存配置值，`summary.output_methods` 按模式统计请求次数（含失败请求），`summary.fallbacks` 记录降级总数。每题的 `calls` 按顺序记录 Agent、实际模式 `method` 和触发本次切换的上一模式 `fallback_from`。直接命中缓存不计为降级。
+
 ### 第三步　试跑 3 题并检查结果
 
 沿用上文的 `.env` 配置，宿主机需能访问 PostgreSQL、Redis 和模型服务，Live 还需配置 Tavily 并启动 MCP。命令行会把 Compose 默认的 `http://mcp:8001/mcp` 映射为宿主机的 `http://127.0.0.1:8001/mcp`。评测进程自带专用 Worker，不需要启动前端、API 或业务 Worker。
@@ -235,6 +257,10 @@ uv run alembic upgrade head
 uv run python -m evals.runner --help
 uv run python -m evals.runner --mode live --limit 3
 ```
+
+研究模型请求的超时保持 **90 秒**。遇到请求超时、临时连接故障、限流或服务端临时错误时，每题最多自动重试 2 次，分别等待 5 秒和 20 秒。模型密钥错误和结构化输出解析失败不会自动重试。评测重试会复用本轮已成功取得的搜索资料，质疑 Agent 要求补搜时单独处理。重试会增加耗时，也可能产生额外模型费用。
+
+终端会显示搜索完成的资料条数和正在请求模型的 Agent。打开 `report.md` 的“异常与重试记录”，可区分搜索失败、模型请求失败和结构化输出解析失败。例如 `research · 模型请求失败` 且错误码为 `task_timeout` 表示研究员调用模型时超时。即使重试成功，`result.json` 的 `rows.<题号>.diagnostics` 也会保留每次异常的类型和重试等待时间。
 
 把下文的 `TRIAL_ID` 替换为刚才 3 题试跑的运行编号。先打开报告，查看成功题数、失败原因和模型费用。若前三题已有搜索资料，可以回放其中两题。尚未采齐默认资料时，回放需要显式选择资料编号。
 
@@ -260,7 +286,7 @@ uv run python -m evals.runner --mode replay --fixtures TRIAL_ID --cases case_001
 | 继续中断的评测 | `uv run python -m evals.runner --resume RUN_ID` |
 | 比较两次兼容的历史结果 | `uv run python -m evals.runner --compare OLD_ID NEW_ID` |
 
-每完成一题都会原子保存结果。按 Ctrl+C 停止后，续跑会跳过已有结果的题目（包括已记录的失败题）。当时正在执行的题从头开始，之前未入档的调用可能已扣费。模型、提示词与输出结构、价格或资料变更后需另开一轮。历史对比要求旧结果覆盖新结果的题号，输出到新结果目录下的 `vs_旧编号.md`。
+每完成一题都会原子保存结果。按 Ctrl+C 停止后，续跑会跳过已有结果的题目（包括已记录的失败题）。当时正在执行的题从头开始，之前未入档的调用可能已扣费。模型、结构化输出模式、提示词与输出结构、价格或资料变更后需另开一轮。旧版中断任务可通过 `--mode replay --fixtures` 复用已保存的 Live 搜索资料。历史对比要求旧结果覆盖新结果的题号，输出到新结果目录下的 `vs_旧编号.md`。
 
 ### 评测口径
 
@@ -469,7 +495,8 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │   │   ├── main.py                            # 创建 FastAPI 应用、注册接口和生命周期资源
 │   │   ├── agents/
 │   │   │   ├── __init__.py                    # agents Python 包标记
-│   │   │   └── schemas.py                     # 定义 Agent 结构化输出及消息意图数据模型
+│   │   │   ├── schemas.py                     # 定义 Agent 结构化输出及消息意图数据模型
+│   │   │   └── structured.py                  # 选择结构化输出模式并处理校验错误
 │   │   ├── api/
 │   │   │   ├── __init__.py                    # api Python 包标记
 │   │   │   ├── conversation.py                # 意图分类、普通对话及文档问答
@@ -536,6 +563,7 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │       ├── test_report_export.py              # 验证 Markdown、PDF、DOCX 报告导出
 │       ├── test_research_graph.py             # 验证 LangGraph 研究协作及审核返工流程
 │       ├── test_retry.py                      # 验证暂时故障分类、自动重试次数和手动重试保护
+│       ├── test_structured_output.py          # 验证模式选择、自动降级、缓存和请求参数
 │       ├── test_session_deletion.py           # 验证会话删除及关联数据清理
 │       ├── test_summary.py                    # 验证摘要创建、增量更新和无新消息时复用当前摘要
 │       └── test_task_management.py            # 验证取消、错误分类和系统状态接口

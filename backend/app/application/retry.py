@@ -2,26 +2,24 @@
 
 from datetime import UTC, datetime, timedelta
 
+from backend.app.application.task_errors import (
+    TavilySearchError,
+    http_status,
+    is_connection_error,
+    is_timeout_error,
+)
+
 RETRY_DELAYS = (5, 20)
 STALE_TASK_AFTER = timedelta(minutes=20)
 
 
 def is_retryable_error(error: Exception) -> bool:
     """只重试网络暂时故障、超时、限流和服务端错误。"""
-    if error.__class__.__name__ == "TavilySearchError" and error.__cause__:
+    if isinstance(error, TavilySearchError) and error.__cause__:
         return is_retryable_error(error.__cause__)
-    if isinstance(error, (TimeoutError, ConnectionError)) or type(error).__name__ in {
-        "APITimeoutError",
-        "APIConnectionError",
-        "ConnectError",
-        "ConnectTimeout",
-        "ReadTimeout",
-        "WriteTimeout",
-        "RemoteProtocolError",
-    }:
+    if is_timeout_error(error) or is_connection_error(error):
         return True
-    response = getattr(error, "response", None)
-    status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
+    status = http_status(error)
     return status in {408, 425, 429} or (isinstance(status, int) and status >= 500)
 
 

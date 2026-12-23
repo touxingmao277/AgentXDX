@@ -1,14 +1,86 @@
+import json
+
+import httpx
+import httpx2
 import pytest
+from langchain_openai import ChatOpenAI
 
 from backend.app.agents.schemas import (
     Competitor,
     CompetitorAnalysis,
     Critique,
+    MessageIntent,
     ProductProposal,
     ResearchFindings,
 )
-from backend.app.application.task_errors import TaskCancelled
+from backend.app.agents.structured import invoke_structured
+from backend.app.application.task_errors import StructuredOutputError, TaskCancelled
 from backend.app.orchestration.graph import build_research_graph
+
+
+async def test_dashscope_qwen_plus_json_object_and_validation(monkeypatch):
+    requests = []
+    responses = iter(
+        [
+            '{"competitors":[],"evidence_gaps":["缺少资料"]}',
+            '{"comparison":[]}',
+            '{"target_user":"团队","primary_scenario":"周会","mvp_features":["转写"]}',
+            '{"approved":true}',
+            '{"intent":"chat"}',
+            '{"approved":"invalid"}',
+            '{"wrong_field":[]}',
+        ]
+    )
+
+    async def send(self, request, **kwargs):
+        requests.append(json.loads(request.content))
+        transport = httpx2 if isinstance(request, httpx2.Request) else httpx
+        message = {"role": "assistant", "content": next(responses)}
+        return transport.Response(
+            200,
+            request=request,
+            json={
+                "id": "offline",
+                "object": "chat.completion",
+                "model": "qwen-plus",
+                "created": 1,
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    model = ChatOpenAI(
+        api_key="fake",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model="qwen-plus",
+        timeout=90,
+        max_retries=0,
+    )
+    for schema in (ResearchFindings, CompetitorAnalysis, ProductProposal, Critique, MessageIntent):
+        result = await invoke_structured(model, schema, "测试问题")
+        assert isinstance(result, schema)
+        body = requests[-1]
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["enable_thinking"] is False
+        system, user = body["messages"]
+        assert system["role"] == "system" and "JSON" in system["content"]
+        assert schema.__name__ in system["content"] and user["content"] == "测试问题"
+    for schema in (Critique, ResearchFindings):
+        with pytest.raises(StructuredOutputError):
+            await invoke_structured(model, schema, "输入错误")
+
+
+@pytest.mark.parametrize(
+    ("name", "url"),
+    [("other", "https://dashscope.aliyuncs.com/v1"), ("qwen-plus", "https://example.invalid/v1")],
+)
+async def test_other_models_keep_default_structured_output(name, url):
+    model = FakeModel()
+    model.model_name = name
+    model.openai_api_base = url
+    result = await invoke_structured(model, ResearchFindings, "原始问题")
+    assert result.competitors[0].name == "样例任务板"
 
 
 class FakeRunnable:
@@ -55,7 +127,8 @@ class FakeModel:
             ],
         }
 
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, *, method):
+        assert method == "json_schema"
         return FakeRunnable(schema, self.values)
 
 
@@ -153,8 +226,8 @@ async def test_failed_node_can_resume_from_its_start_without_repeating_completed
                 raise TimeoutError("temporary model timeout")
             return await self.runnable.ainvoke(prompt)
 
-    def with_one_failure(schema):
-        return FailingAnalysis(original(schema))
+    def with_one_failure(schema, *, method):
+        return FailingAnalysis(original(schema, method=method))
 
     model.with_structured_output = with_one_failure
     searches = []

@@ -1,9 +1,12 @@
 """通过环境配置隔离本机凭据与应用代码。"""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+StructuredOutputMethod = Literal["auto", "json_schema", "function_calling", "json_mode"]
 
 
 class Settings(BaseSettings):
@@ -15,6 +18,7 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = ""
     openai_model: str = ""
+    openai_structured_output_method: StructuredOutputMethod = "auto"
     embedding_api_key: str = ""
     embedding_base_url: str = ""
     embedding_model: str = ""

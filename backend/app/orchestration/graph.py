@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -14,7 +15,9 @@ from backend.app.agents.schemas import (
     ResearchReport,
     evidence_ids,
 )
+from backend.app.agents.structured import invoke_structured
 from backend.app.application.task_errors import KnowledgeError, TaskCancelled, TavilySearchError
+from backend.app.config import StructuredOutputMethod
 from backend.app.knowledge.evidence import GUARD, number_sources, reference
 
 SearchFunction = Callable[[str], Awaitable[list[dict[str, Any]]]]
@@ -97,8 +100,10 @@ def build_research_graph(
     replay: bool = False,
     source_mode: str = "web",
     search_documents: Callable | None = None,
+    output_method: StructuredOutputMethod = "auto",
 ):
     guard = GUARD if source_mode != "web" else ""
+    ask = partial(invoke_structured, model, method=output_method, observe=observe)
 
     async def research(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
@@ -157,7 +162,6 @@ def build_research_graph(
         if not sources and source_mode != "web":
             raise KnowledgeError("，".join(warnings) or "资料不足，无法生成研究报告")
         await progress("research", f"搜索完成，找到 {len(sources)} 条资料，正在识别竞品")
-        structured = model.with_structured_output(ResearchFindings)
         prompt = (
             guard + "你是竞品研究员。只根据给定搜索资料识别最多三款竞品。不得补造事实；"
             "概览、目标用户、每个功能和差异点各用一条独立的 text 陈述，分别填入自己的 "
@@ -165,7 +169,7 @@ def build_research_graph(
             f"产品想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
             f"搜索资料：{sources}"
         )
-        findings = await structured.ainvoke(prompt)
+        findings = await ask(ResearchFindings, prompt)
         await progress("research", f"已整理 {len(findings.competitors)} 款候选竞品及来源")
         findings.evidence_gaps.extend(warnings)
         valid_ids = evidence_ids(sources)
@@ -181,15 +185,15 @@ def build_research_graph(
     async def analyze(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
         await progress("analysis", "正在比较竞品差异")
-        structured = model.with_structured_output(CompetitorAnalysis)
-        result = await structured.ainvoke(
+        result = await ask(
+            CompetitorAnalysis,
             guard + "你是产品分析师。comparison 中每项写一条包含竞品名的比较事实 text 和对应 "
             "source_ids。分析判断放在 market_patterns 和 opportunities，证据不足列入缺口。\n"
             f"想法：{state['idea']}\n"
             f"竞品：{state.get('findings', {})}\n"
             f"研究重点：{state.get('research_focus', '')}\n"
             f"来源：{state.get('sources', [])}"
-            f"\n审核意见：{state.get('revision_request', '')}"
+            f"\n审核意见：{state.get('revision_request', '')}",
         )
         await progress("analysis", "竞品对比已整理，正在交给产品 Agent")
         valid_ids = evidence_ids(state.get("sources", []))
@@ -200,14 +204,14 @@ def build_research_graph(
     async def propose(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
         await progress("product", "正在形成第一版产品建议")
-        structured = model.with_structured_output(ProductProposal)
-        result = await structured.ainvoke(
+        result = await ask(
+            ProductProposal,
             "你是产品经理。基于用户想法和竞品分析提出可验证的 MVP 建议。建议与事实分开，"
             "不确定的业务前提放入 assumptions。\n"
             f"想法：{state['idea']}\n目标市场：{state.get('target_market', '')}\n"
             f"研究重点：{state.get('research_focus', '')}\n"
             f"竞品分析：{state.get('analysis', {})}"
-            f"\n审核意见：{state.get('revision_request', '')}"
+            f"\n审核意见：{state.get('revision_request', '')}",
         )
         await progress("product", "产品建议已生成，正在交给质疑 Agent")
         return {"proposal": _json(result)}
@@ -215,8 +219,8 @@ def build_research_graph(
     async def critique(state: ResearchState) -> dict[str, Any]:
         await _ensure_not_cancelled(check_cancelled)
         await progress("critique", "正在检查来源与未验证假设")
-        structured = model.with_structured_output(Critique)
-        result = await structured.ainvoke(
+        result = await ask(
+            Critique,
             guard + "你是严格的证据审查者。逐条核对竞品及比较事实的来源编号与对应摘录，"
             "列出未经支持的断言、"
             "冲突和资料缺口。只有发现会影响核心结论、且能具体修复的问题才建议返工；"
@@ -225,7 +229,7 @@ def build_research_graph(
             "research 表示必须针对关键事实补充搜索；analysis 或 product 表示基于已有资料定向修改。"
             "需要返工时提供具体 revision_request，否则设为 none。\n"
             f"来源：{state.get('sources', [])}\n竞品：{state.get('findings', {})}\n"
-            f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}"
+            f"分析：{state.get('analysis', {})}\n方案：{state.get('proposal', {})}",
         )
         await progress("critique", "来源检查完成，正在判断是否需要补充资料")
         if observe:

@@ -5,9 +5,11 @@ import os
 from collections import Counter
 from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
+from langchain_openai.chat_models.base import OpenAITimeoutError
 from sqlalchemy import text
 
 from backend.app.agents.schemas import Competitor, Fact, evidence_ids
@@ -23,6 +25,7 @@ def local_files(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "BASELINES", tmp_path / "baselines")
     monkeypatch.setattr(runner, "FIXTURES", tmp_path / "fixtures")
     monkeypatch.setattr(research.settings, "openai_model", "example-model")
+    monkeypatch.setattr(research.settings, "openai_structured_output_method", "auto")
     monkeypatch.setattr(research.settings, "openai_api_key", "fake")
     monkeypatch.setattr(research.settings, "openai_base_url", "http://127.0.0.1:1/v1")
 
@@ -153,6 +156,12 @@ async def test_batch_resume_baselines_replay_and_compare(local_files, monkeypatc
         if len(seen) == 3:
             raise InterruptedError()
         row = fake_row(case)
+        if case["id"] == "case_001":
+            row["calls"][0].update(method="function_calling", fallback_from="json_schema")
+            row["calls"].insert(
+                0, dict(agent="analysis", method="json_schema", input=None, output=None, cost=None)
+            )
+            row.update(metrics.usage(row["calls"]))
         if case["id"] == "case_002":
             row.update(ok=False, error="task_timeout")
         return row
@@ -165,6 +174,14 @@ async def test_batch_resume_baselines_replay_and_compare(local_files, monkeypatc
     run_id = next(storage.RESULTS.iterdir()).name
     first = storage.load_run(run_id)
     assert len(first["rows"]) == 2 and not first["complete"]
+    assert first["structured_output_method"] == "auto"
+    assert first["summary"]["fallbacks"] == 1 and first["summary"]["retries"] == 0
+    doc = render(first)
+    assert "function_calling × 1" in doc and "降级 1 次" in doc
+    with monkeypatch.context() as patch:
+        patch.setattr(research.settings, "openai_structured_output_method", "json_mode")
+        with pytest.raises(ValueError, match="输出模式"):
+            await runner.start(parse(["--resume", run_id]))
     assert await runner.start(parse(["--resume", run_id])) == 1
     live = storage.load_run(run_id)
     assert seen.count("case_001") == seen.count("case_002") == 1
@@ -187,6 +204,47 @@ async def test_batch_resume_baselines_replay_and_compare(local_files, monkeypatc
     storage.save(stored, altered)
     with pytest.raises(ValueError, match="修改"):
         runner.read_fixtures(run_id, ["case_001"])
+
+
+@pytest.mark.skipif(
+    os.getenv("AGENTD_EVAL_INTEGRATION") != "1", reason="需要独立 PostgreSQL 与 Redis"
+)
+async def test_first_request_timeout_and_invalid_output(local_files, monkeypatch, capsys):
+    queries = []
+
+    async def search(query, url):
+        queries.append(query)
+        return [{"title": "A", "url": "https://example.org", "snippet": "证据"}]
+
+    async def timeout(self, messages, **kwargs):
+        assert self.request_timeout == 90 and self.max_retries == 0
+        request = httpx.Request("POST", "https://example.invalid")
+        raise OpenAITimeoutError(request) from httpx.ReadTimeout("private detail")
+
+    async def invalid(self, messages, **kwargs):
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="private detail"))])
+
+    monkeypatch.setattr(research, "RETRY_DELAYS", (0.1, 0.2))
+    monkeypatch.setattr(research, "_search_with_mcp", search)
+    monkeypatch.setattr(research.ChatOpenAI, "_agenerate", timeout)
+    args = runner.parser().parse_args(["--mode", "live", "--cases", "case_001"])
+    assert await runner.start(args) == 1
+    directory = next(storage.RESULTS.iterdir())
+    row = storage.load_run(directory.name)["rows"]["case_001"]
+    assert row["error"] == "task_timeout" and row["retries"] == 2
+    assert len(queries) == 1 and row["call_count"] == 3
+    assert row["tokens"] is None and row["cost"] is None
+    assert [d["delay_seconds"] for d in row["diagnostics"]] == [0.1, 0.2, None]
+    for log in (capsys.readouterr().out, (directory / "report.md").read_text(encoding="utf8")):
+        assert "模型请求失败" in log and "OpenAITimeoutError → ReadTimeout" in log
+        assert "第 3 次尝试" in log and "private detail" not in log
+
+    monkeypatch.setattr(research.ChatOpenAI, "_agenerate", invalid)
+    async with runner.environment() as env:
+        bad = await runner.execute(env, storage.dataset()["case_001"], row["searches"], "", None)
+    assert bad["error"] == "structured_output" and bad["retries"] == 0
+    assert bad["diagnostics"][0]["operation"] == "structured_output"
+    assert "private detail" not in capsys.readouterr().out
 
 
 @pytest.mark.skipif(
@@ -241,6 +299,7 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         assert row["ok"], row
         assert set(row["searches"]) == {"first", "revision"}
         assert row["tokens"] == 880
+        assert row["output_methods"] == {"json_schema": 8} and row["fallbacks"] == 0
         assert row["cost"] == pytest.approx(8 * 140 / 1_000_000)
         assert row["coverage"] == pytest.approx(2 / 3)
         assert row["revisions"] == [{"target": "research", "reason": "补充证据"}]
@@ -270,11 +329,27 @@ async def test_real_queue_with_fake_chat_and_search(local_files, monkeypatch):
         assert retried["call_count"] == 9
         assert retried["tokens"] is None
         assert len(retried["revisions"]) == 1
+        assert retried["diagnostics"][0]["failed_stage"] == "analysis"
+
+        async def temporary_search_failure(query, url):
+            if not seen:
+                seen.append(query)
+                raise httpx.ReadTimeout("timeout")
+            return await fake_search(query, url)
+
+        seen.clear()
+        monkeypatch.setattr(research, "_search_with_mcp", temporary_search_failure)
+        monkeypatch.setattr(research.ChatOpenAI, "_agenerate", fake_generate)
+        recovered = await runner.execute(env, case, None, "local", flat_price)
+        assert recovered["ok"] and recovered["retries"] == 1
+        assert recovered["diagnostics"][0]["operation"] == "search"
+        assert recovered["diagnostics"][0]["error_code"] == "tavily_search"
+        assert len(seen) == 3 and seen[0] == seen[1] != seen[2]
         async with env[0]() as db:
             assert await db.scalar(text("select count(*) from public.sessions")) == original
 
     # 完整 30 题走真实队列，模型与搜索仍全部由本地替身提供。
-    monkeypatch.setattr(research.ChatOpenAI, "_agenerate", fake_generate)
+    monkeypatch.setattr(research, "_search_with_mcp", fake_search)
     parse = runner.parser().parse_args
     seen.clear()
     for mode in ("live", "replay"):

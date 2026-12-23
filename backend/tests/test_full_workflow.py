@@ -20,7 +20,7 @@ from backend.app.workers import research as worker
 
 
 class FakeModel:
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, *, method):
         competitor = Competitor(
             name="Sample Board",
             overview="Task board for small teams",

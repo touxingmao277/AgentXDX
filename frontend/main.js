@@ -22,6 +22,8 @@ const taskHistory = document.querySelector('#task-history');
 const errorLabels = {
   knowledge_unavailable: '会话资料不可用',
   model_configuration: '模型配置错误', tavily_search: 'Tavily 搜索失败',
+  model_connection: '模型连接失败', model_request: '模型请求失败',
+  structured_output: '结构化输出解析失败',
   database_unavailable: '数据库不可用', redis_unavailable: 'Redis 不可用',
   task_timeout: '任务超时', unknown_error: '未知错误',
 };

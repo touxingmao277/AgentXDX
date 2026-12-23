@@ -19,6 +19,7 @@ from backend.app.api.tasks import CreateTaskRequest, submit_task
 from backend.app.domain.models import Base, Report, Task
 from backend.app.workers import research
 from evals.metrics import AGENTS, grade
+from evals.report import format_diagnostic
 
 
 class NoFixture(Exception):
@@ -30,20 +31,36 @@ class Trace(BaseCallbackHandler):
 
     run_inline = True
 
-    def __init__(self, fixtures, mcp_url, price):
+    def __init__(self, fixtures, mcp_url, price, case_id=None):
+        self.case_id = case_id
         self.replay = fixtures is not None
         self.fixtures = fixtures
         self.mcp_url = mcp_url
         self.price = price
         self.checkpointer = InMemorySaver()
         self.calls = {}
+        self.output_mode = {}
         self.errors = []
+        self.diagnostics = []
         self.reviews = []
         self.revisions = []
         self.searches = {}
         self.stages = []
         self.current = None
         self.started = time.monotonic()
+
+    def log(self, message):
+        if self.case_id:
+            print(f"[{self.case_id}] {message}", flush=True)
+
+    def record_error(self, detail):
+        self.stage("error")
+        name = detail["exceptions"][0]
+        self.errors.append(name)
+        if name == "NoFixture":
+            detail = {**detail, "operation": "search", "error_code": "missing_revision_fixture"}
+        self.diagnostics.append(detail)
+        self.log(format_diagnostic(detail))
 
     def stage(self, name):
         if self.current == name:
@@ -61,10 +78,23 @@ class Trace(BaseCallbackHandler):
             self.revisions.append(data)
         elif event == "critique":
             self.reviews.append(data)
+        elif event == "structured":
+            self.output_mode = data
+            if data["fallback_from"]:
+                self.log(
+                    f"{self.current} · 输出模式降级 · {data['fallback_from']} → {data['method']}"
+                )
 
     async def search(self, query):
         # 按业务轮次取资料，网络重试不会被误认成补搜。
         key = "revision" if any(r["target"] == "research" for r in self.revisions) else "first"
+        cached = self.searches.get(key)
+        if cached is not None and cached["query"] == query:
+            self.log(f"重试复用本轮搜索资料 · {len(cached['results'])} 条")
+            return cached["results"]
+        started = time.monotonic()
+        source = "读取固定资料" if self.replay else "联网搜索"
+        self.log(f"{source}开始")
         if self.replay:
             if key not in self.fixtures:
                 raise NoFixture(key)
@@ -72,10 +102,18 @@ class Trace(BaseCallbackHandler):
         else:
             results = await research._search_with_mcp(query, self.mcp_url)
         self.searches[key] = {"query": query, "results": results}
+        self.log(f"{source}完成 · {len(results)} 条 · {time.monotonic() - started:.1f}s")
         return results
 
     def on_chat_model_start(self, serialized, messages, *, run_id, **kwargs):
-        self.calls[run_id] = {"agent": self.current, "input": None, "output": None, "cost": None}
+        self.log(f"{self.current} · 开始请求模型 · {self.output_mode.get('method', '—')}")
+        self.calls[run_id] = {
+            "agent": self.current,
+            **self.output_mode,
+            "input": None,
+            "output": None,
+            "cost": None,
+        }
 
     def on_llm_end(self, response, *, run_id, **kwargs):
         message = response.generations[0][0].message
@@ -133,7 +171,7 @@ async def environment():
 
 async def execute(env, case, fixtures, mcp_url, price):
     sessions, pool = env
-    trace = Trace(fixtures, mcp_url, price)
+    trace = Trace(fixtures, mcp_url, price, case["id"])
     started = time.monotonic()
     queue = f"agentd:eval:{uuid4().hex}"
     result = {"id": case["id"], "idea": case["idea"], "report": None, "error": None}
@@ -194,6 +232,7 @@ async def execute(env, case, fixtures, mcp_url, price):
         revisions=trace.revisions,
         searches=trace.searches,
         errors=trace.errors,
+        diagnostics=trace.diagnostics,
         retries=worker.jobs_retried,
     )
     return grade(result)

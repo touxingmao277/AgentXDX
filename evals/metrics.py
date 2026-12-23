@@ -1,5 +1,7 @@
 """评分规则 V1。缺失值不能被算作零，按事实汇总覆盖率。"""
 
+from collections import Counter
+
 from backend.app.agents.schemas import ResearchReport, evidence_ids
 
 AGENTS = ("research", "analysis", "product", "critique")
@@ -22,6 +24,8 @@ def usage(calls):
     totals["known_cost"] = sum(c["cost"] for c in calls if c["cost"] is not None)
     totals["priced_calls"] = sum(c["cost"] is not None for c in calls)
     totals["call_count"] = len(calls)
+    totals["output_methods"] = dict(Counter(c["method"] for c in calls if c.get("method")))
+    totals["fallbacks"] = sum(bool(c.get("fallback_from")) for c in calls)
     return totals
 
 

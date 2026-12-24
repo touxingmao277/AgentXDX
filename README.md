@@ -645,7 +645,6 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 | [backend/tests](backend/tests) | 单元测试和集成测试 |
 | [evals](evals) | 两套手动评测、冻结题集、费用配置和报告生成 |
 | [frontend](frontend) | 工作台页面和 Nginx 代理 |
-| [docs](docs) | 按主题阅读[研究评测](docs/evaluation.md)、[文档检索](docs/retrieval.md)、[模型配置](docs/models.md)和[开发指南](docs/development.md) |
 
 <details>
 <summary>展开查看文件说明</summary>
@@ -662,11 +661,6 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 ├── compose.yaml                               # 编排 PostgreSQL、Redis、API、worker、MCP 和前端服务
 ├── pyproject.toml                             # Python 项目元数据、依赖组及 pytest/Ruff 配置
 ├── uv.lock                                    # 锁定 Python 依赖版本，保证安装结果可复现
-├── docs/
-│   ├── development.md                         # 本地开发、回归验证和架构
-│   ├── evaluation.md                          # 研究评测、资料管理和基线
-│   ├── models.md                              # 模型配置、结构化输出和价格
-│   └── retrieval.md                           # 会话资料、混合检索和检索评测
 ├── evals/
 │   ├── __init__.py                            # 评测模块
 │   ├── datasets/research_v1.json              # 已冻结的 30 题和人工核查要点

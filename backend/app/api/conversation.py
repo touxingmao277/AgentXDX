@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.agents.schemas import MessageIntent, evidence_ids
 from backend.app.agents.structured import invoke_structured
 from backend.app.api.documents import Scope
+from backend.app.api.sessions import require_session
 from backend.app.application.task_errors import KnowledgeError
 from backend.app.config import get_settings
 from backend.app.domain.models import Memory, Message
-from backend.app.domain.models import Session as ResearchSession
 from backend.app.infrastructure.database import get_session
 from backend.app.knowledge.evidence import GUARD, number_sources, reference
 from backend.app.knowledge.retrieval import retrieve
@@ -42,16 +42,11 @@ def _chat_model(timeout: int) -> ChatOpenAI:
     )
 
 
-async def _require_session(session_id: UUID, db: AsyncSession) -> None:
-    if await db.get(ResearchSession, session_id) is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
-
-
 @router.post("/{session_id}/intent", response_model=MessageIntent)
 async def classify_message(
     session_id: UUID, request: FollowUpRequest, db: AsyncSession = Depends(get_session)
 ) -> MessageIntent:
-    await _require_session(session_id, db)
+    await require_session(db, session_id)
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="消息内容不能为空")
@@ -87,18 +82,22 @@ async def classify_message(
         raise HTTPException(status_code=503, detail="无法判断消息意图，请稍后重试") from exc
 
 
-@router.get("/{session_id}/messages")
-async def list_messages(session_id: UUID, db: AsyncSession = Depends(get_session)) -> list[dict]:
-    await _require_session(session_id, db)
+async def _history(db: AsyncSession, session_id: UUID):
     result = await db.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at)
     )
-    return [{"role": item.role, "content": item.content} for item in result.scalars().all()]
+    return result.scalars().all()
+
+
+@router.get("/{session_id}/messages")
+async def list_messages(session_id: UUID, db: AsyncSession = Depends(get_session)) -> list[dict]:
+    await require_session(db, session_id)
+    return [{"role": item.role, "content": item.content} for item in await _history(db, session_id)]
 
 
 @router.get("/{session_id}/memories")
 async def list_memories(session_id: UUID, db: AsyncSession = Depends(get_session)) -> list[dict]:
-    await _require_session(session_id, db)
+    await require_session(db, session_id)
     result = await db.execute(
         select(Memory).where(Memory.session_id == session_id).order_by(Memory.created_at.desc())
     )
@@ -117,14 +116,13 @@ async def list_memories(session_id: UUID, db: AsyncSession = Depends(get_session
 async def follow_up(
     session_id: UUID, request: FollowUpRequest, db: AsyncSession = Depends(get_session)
 ) -> dict:
-    await _require_session(session_id, db)
+    await require_session(db, session_id)
     question = request.content.strip()
     if not question:
         raise HTTPException(status_code=422, detail="追问内容不能为空")
-    rows = await db.execute(
-        select(Message).where(Message.session_id == session_id).order_by(Message.created_at)
-    )
-    all_messages = [WindowMessage(item.role, item.content) for item in rows.scalars().all()]
+    all_messages = [
+        WindowMessage(item.role, item.content) for item in await _history(db, session_id)
+    ]
     if request.source_mode != "web" and not request.clarify_intent:
         scope = await request.resolve(db, session_id)
         previous = next((m.content[:400] for m in reversed(all_messages) if m.role == "user"), "")

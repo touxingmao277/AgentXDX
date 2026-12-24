@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, WebSocketDisconnect
 
 from backend.app.api import system as system_api
 from backend.app.api import tasks as task_api
@@ -104,3 +105,33 @@ def test_system_status_only_reports_configuration_and_dependency_health(monkeypa
         "redis": {"healthy": True},
     }
     assert "secret" not in result.text
+
+
+async def test_stream_replays_gap_once_and_ignores_old_notifications(monkeypatch):
+    # 订阅前已有第 1 条，收到第 3 条通知时数据库已有第 2、3 条。
+    socket = AsyncMock()
+    db = AsyncMock()
+    db.get.return_value = object()
+
+    def events(*numbers):
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [
+            SimpleNamespace(sequence=n, type="progress", payload={}) for n in numbers
+        ]
+        return result
+
+    db.execute.side_effect = [events(1), events(2, 3)]
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = db
+    monkeypatch.setattr(task_api, "SessionFactory", factory)
+    channel = AsyncMock()
+    channel.get_message.side_effect = [
+        {"data": '{"sequence": 3}'},
+        {"data": '{"sequence": 2}'},
+        {"data": '{"sequence": 4}'},
+        WebSocketDisconnect(),
+    ]
+    monkeypatch.setattr(task_api.redis_client, "pubsub", lambda: channel)
+    await task_api.stream_task_events(socket, uuid4(), after=0)
+    assert [call.args[0]["sequence"] for call in socket.send_json.await_args_list] == [1, 2, 3, 4]
+    channel.aclose.assert_awaited_once()

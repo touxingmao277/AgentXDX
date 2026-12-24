@@ -57,10 +57,6 @@ def normalize_url(value, *, legacy=False):
         return ""
 
 
-def grade_source(url, title, candidate):
-    return classify(url, title, "", candidate)[2]
-
-
 def clean(rows, query, candidate=None):
     result = []
     now = datetime.now(UTC).isoformat()

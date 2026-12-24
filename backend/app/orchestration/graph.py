@@ -43,7 +43,6 @@ class ResearchState(TypedDict, total=False):
     research_checks: list[dict]
     analysis_checks: list[dict]
     before_revision: dict
-    revision_stopped: bool
     revision_no_new_evidence: bool
 
 
@@ -336,7 +335,6 @@ def build_research_graph(
             sources=state.get("sources", []),
             limitations=unique_gaps(findings.evidence_gaps + analysis.evidence_gaps),
             citation_checks=state.get("research_checks", []) + state.get("analysis_checks", []),
-            revision_stopped=state.get("revision_stopped", False),
         )
         return {"report": _json(report_model), "markdown": _render_markdown(report_model)}
 
@@ -348,11 +346,7 @@ def build_research_graph(
     graph.add_node("revise", revise)
     graph.add_node("report", report)
     graph.add_edge(START, "research")
-    graph.add_conditional_edges(
-        "research",
-        lambda state: "report" if state.get("revision_stopped") else "analysis",
-        {"report": "report", "analysis": "analysis"},
-    )
+    graph.add_edge("research", "analysis")
     graph.add_edge("analysis", "product")
     graph.add_edge("product", "critique")
     graph.add_conditional_edges(

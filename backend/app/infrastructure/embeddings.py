@@ -15,11 +15,11 @@ def configuration_error(settings) -> str | None:
     return None
 
 
-def client(settings, factory=OpenAIEmbeddings):
+def client(settings):
     # 缺项时先退出，避免 SDK 自动读取聊天模型的环境变量。
     if error := configuration_error(settings):
         raise ValueError(error)
-    return factory(
+    return OpenAIEmbeddings(
         api_key=settings.embedding_api_key,
         base_url=settings.embedding_base_url,
         model=settings.embedding_model,

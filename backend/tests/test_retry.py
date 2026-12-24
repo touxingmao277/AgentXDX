@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -64,7 +65,6 @@ async def test_manual_retry_requeues_failed_task_once_without_changing_its_id(mo
         input={"idea": "small team task app", "target_market": ""},
         updated_at=datetime.now(UTC),
     )
-    jobs = []
 
     class FakeDB:
         async def scalar(self, statement):
@@ -73,24 +73,15 @@ async def test_manual_retry_requeues_failed_task_once_without_changing_its_id(mo
         async def commit(self):
             return None
 
-    class FakeQueue:
-        async def enqueue_job(self, *args, **kwargs):
-            jobs.append((args, kwargs))
-
-        async def aclose(self):
-            return None
-
-    async def create_pool(_settings):
-        return FakeQueue()
+    queue = AsyncMock()
+    monkeypatch.setattr(
+        "backend.app.infrastructure.redis.create_pool", AsyncMock(return_value=queue)
+    )
 
     async def append_event(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(task_api, "create_pool", create_pool)
     monkeypatch.setattr(task_api, "append_task_event", append_event)
-    monkeypatch.setattr(
-        task_api, "get_settings", lambda: SimpleNamespace(redis_url="redis://localhost")
-    )
 
     response = await task_api.retry_task(task_id, FakeDB())
 
@@ -99,9 +90,23 @@ async def test_manual_retry_requeues_failed_task_once_without_changing_its_id(mo
     assert task.stage == "queued"
     assert task.error is None
     assert task.input["idea"] == "small team task app"
-    assert jobs[0][0] == ("run_research_task", str(task_id))
-    assert jobs[0][1]["_job_id"] == f"{task_id}:manual:1"
+    queue.enqueue_job.assert_awaited_once_with(
+        "run_research_task", str(task_id), _job_id=f"{task_id}:manual:1"
+    )
+    queue.aclose.assert_awaited_once()
 
     with pytest.raises(HTTPException) as error:
         await task_api.retry_task(task_id, FakeDB())
     assert error.value.status_code == 409
+
+
+async def test_queue_closed_on_enqueue_error(monkeypatch):
+    queue = AsyncMock()
+    queue.enqueue_job.side_effect = ConnectionError("offline")
+    monkeypatch.setattr(
+        "backend.app.infrastructure.redis.create_pool", AsyncMock(return_value=queue)
+    )
+
+    with pytest.raises(ConnectionError):
+        await task_api._enqueue(uuid4(), "job")
+    queue.aclose.assert_awaited_once()

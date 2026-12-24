@@ -5,17 +5,15 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from arq import create_pool
-from arq.connections import RedisSettings
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, computed_field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.application.retry import is_task_stale
-from backend.app.config import get_settings
 from backend.app.domain.models import Document, Session, Task
 from backend.app.infrastructure.database import get_session
+from backend.app.infrastructure.redis import enqueue_job
 from backend.app.knowledge.parser import MAX_BYTES, InvalidDocument, validate
 
 router = APIRouter(prefix="/api/sessions/{session_id}/documents", tags=["documents"])
@@ -59,11 +57,7 @@ class DocumentInfo(BaseModel):
 async def _enqueue(db, doc):
     await db.commit()
     try:
-        queue = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
-        try:
-            await queue.enqueue_job("index_document", str(doc.id))
-        finally:
-            await queue.aclose()
+        await enqueue_job("index_document", doc.id)
     except Exception:
         doc.status = "failed"
         doc.error = "资料未能加入处理队列，请检查 Redis 后重试"

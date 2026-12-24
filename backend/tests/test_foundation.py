@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -30,20 +31,6 @@ def test_initial_schema_contains_design_entities() -> None:
     configure_mappers()
 
 
-class FakeResult:
-    def __init__(self, value):
-        self.value = value
-
-    def scalar_one_or_none(self):
-        return self.value
-
-    def scalars(self):
-        return self
-
-    def all(self):
-        return []
-
-
 class FakeSessionStore:
     def __init__(self):
         self.rows = {}
@@ -55,9 +42,11 @@ class FakeSessionStore:
     async def refresh(self, item):
         return None
 
-    async def execute(self, statement):
-        session_id = next(iter(statement.compile().params.values()))
-        return FakeResult(self.rows.get(UUID(str(session_id))))
+    async def get(self, model, session_id, *, with_for_update=None):
+        return self.rows.get(session_id)
+
+    async def scalars(self, statement):
+        return SimpleNamespace(all=lambda: [])
 
     async def delete(self, item):
         del self.rows[item.id]
@@ -129,7 +118,6 @@ def test_task_event_replay_over_websocket(monkeypatch):
 
     import asyncpg
 
-    from backend.app.api import tasks
     from backend.app.config import get_settings
 
     class FakeQueue:
@@ -163,7 +151,7 @@ def test_task_event_replay_over_websocket(monkeypatch):
         finally:
             await connection.close()
 
-    monkeypatch.setattr(tasks, "create_pool", fake_create_pool)
+    monkeypatch.setattr("backend.app.infrastructure.redis.create_pool", fake_create_pool)
     with TestClient(app) as client:
         session = client.post("/api/sessions", json={"title": "WebSocket 事件验收"}).json()
         task_id = None

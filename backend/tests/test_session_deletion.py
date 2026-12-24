@@ -8,19 +8,13 @@ from backend.app.api.sessions import delete_session
 
 
 async def test_running_research_cannot_be_deleted():
-    class Rows:
-        def scalar_one_or_none(self):
+    class Database:
+        async def get(self, model, session_id, *, with_for_update):
+            assert with_for_update is True
             return object()
 
-        def scalars(self):
-            return self
-
-        def all(self):
-            return [SimpleNamespace(status="running")]
-
-    class Database:
-        async def execute(self, statement):
-            return Rows()
+        async def scalars(self, statement):
+            return SimpleNamespace(all=lambda: [SimpleNamespace(status="running")])
 
     with pytest.raises(HTTPException) as error:
         await delete_session(uuid4(), Database())

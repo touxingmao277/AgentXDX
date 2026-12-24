@@ -23,12 +23,7 @@ async function ensureSession(title, version) {
   if (activeSessionId) return activeSessionId;
   if (!creatingSession) {
     creatingSession = (async () => {
-      const created = await fetch(API + '/api/sessions', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({title: title.slice(0, 60)}),
-      });
-      if (!created.ok) throw new Error('创建会话失败');
-      const session = await created.json();
+      const session = await postJSON('/api/sessions', {title: title.slice(0, 60)}, '创建会话失败');
       if (version === viewVersion) {
         activeSessionId = session.id;
         document.querySelector('#session-current').textContent = '当前会话 · ' + session.title;
@@ -58,13 +53,8 @@ function requestScope(mode = scopeMode.value) {
   return {source_mode:mode, document_ids:ids};
 }
 
-async function docRequest(id, path = '', options = {}) {
-  const response = await fetch(API + '/api/sessions/' + id + '/documents' + path, options);
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail || '资料操作失败，请检查文件大小和服务状态');
-  }
-  if (response.status !== 204) return response.json();
+function docRequest(id, path = '', options = {}) {
+  return requestJSON(`/api/sessions/${id}/documents${path}`, options, '资料操作失败，请检查文件大小和服务状态');
 }
 
 function documentRow(doc, id, version) {

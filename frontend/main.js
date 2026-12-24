@@ -1,4 +1,3 @@
-const API = '';
 const form = document.querySelector('#research-form');
 const idea = document.querySelector('#idea');
 const market = document.querySelector('#market');
@@ -69,9 +68,7 @@ function resetWorkspace() {
 
 async function loadSessions() {
   try {
-    const response = await fetch(`${API}/api/sessions`);
-    if (!response.ok) throw new Error('历史会话暂时无法加载');
-    const sessions = await response.json();
+    const sessions = await requestJSON('/api/sessions', {}, '历史会话暂时无法加载');
     sessionList.replaceChildren();
     if (!sessions.length) {
       sessionList.textContent = '还没有研究记录。';
@@ -99,11 +96,7 @@ async function loadSessions() {
         if (!window.confirm(`确定删除“${session.title}”吗？\n相关对话、研究任务、报告和记忆也会被删除，且无法恢复。`)) return;
         remove.disabled = true;
         try {
-          const response = await fetch(`${API}/api/sessions/${session.id}`, {method: 'DELETE'});
-          if (!response.ok) {
-            const result = await response.json().catch(() => ({}));
-            throw new Error(result.detail || `删除失败（HTTP ${response.status}）`);
-          }
+          await requestJSON(`/api/sessions/${session.id}`, {method: 'DELETE'});
           if (activeSessionId === session.id) {
             resetWorkspace();
             activeSessionId = null;
@@ -208,24 +201,24 @@ function renderReport(report, messages = [], chatOnly = false) {
   const heading = document.createElement('h4');
   heading.textContent = chatOnly ? '对话' : (content.idea ? `调研结果：${content.idea}` : '竞品调研报告');
   empty.appendChild(heading);
-  const intro = document.createElement('p');
-  intro.textContent = `竞品 ${content.competitors?.length || 0} 款 · 来源 ${content.sources?.length || 0} 条`;
-  if (!chatOnly) empty.appendChild(intro);
-  const article = document.createElement('article');
-  article.className = 'report-markdown';
-  renderMarkdown(article, lastReportMarkdown);
-  if (!chatOnly) empty.appendChild(article);
-  const actions = document.createElement('div');
-  actions.className = 'report-actions';
-  for (const [label, format] of [['复制报告', 'copy'], ['下载 MD', 'md'], ['下载 PDF', 'pdf'], ['下载 Word', 'docx']]) {
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = format === 'copy' ? 'primary' : 'export-button';
-    button.textContent = label;
-    button.addEventListener('click', () => format === 'copy' ? copyReport() : downloadReport(format));
-    actions.appendChild(button);
-  }
-  if (!chatOnly) empty.appendChild(actions);
   if (!chatOnly) {
+    const intro = document.createElement('p');
+    intro.textContent = `竞品 ${content.competitors?.length || 0} 款 · 来源 ${content.sources?.length || 0} 条`;
+    empty.appendChild(intro);
+    const article = document.createElement('article');
+    article.className = 'report-markdown';
+    renderMarkdown(article, lastReportMarkdown);
+    empty.appendChild(article);
+    const actions = document.createElement('div');
+    actions.className = 'report-actions';
+    for (const [label, format] of [['复制报告', 'copy'], ['下载 MD', 'md'], ['下载 PDF', 'pdf'], ['下载 Word', 'docx']]) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = format === 'copy' ? 'primary' : 'export-button';
+      button.textContent = label;
+      button.addEventListener('click', () => format === 'copy' ? copyReport() : downloadReport(format));
+      actions.appendChild(button);
+    }
+    empty.appendChild(actions);
     const rerun = document.createElement('button');
     rerun.type = 'button';
     rerun.className = 'export-button';
@@ -308,7 +301,7 @@ async function copyReport() {
 }
 
 async function downloadReport(format) {
-  const response = await fetch(`${API}/api/tasks/${window.activeTaskId}/export?format=${format}`);
+  const response = await fetch(`/api/tasks/${window.activeTaskId}/export?format=${format}`);
   if (!response.ok) throw new Error(`导出失败：HTTP ${response.status}`);
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
@@ -330,7 +323,7 @@ async function openSession(session) {
   document.querySelector('#session-current').textContent = `当前会话 · ${session.title}`;
   loadSessions();
   try {
-    const tasks = await fetch(`${API}/api/sessions/${session.id}/tasks`);
+    const tasks = await fetch(`/api/sessions/${session.id}/tasks`);
     if (!tasks.ok) return;
     const items = await tasks.json();
     if (version !== viewVersion) return;
@@ -364,61 +357,65 @@ async function openSession(session) {
     const completed = items.find((item) => item.status === 'succeeded');
     if (completed) {
       window.activeTaskId = completed.id;
-      const [reportResponse, messageResponse] = await Promise.all([
-        fetch(`${API}/api/tasks/${completed.id}/report`),
-        fetch(`${API}/api/sessions/${session.id}/messages`),
-      ]);
-      if (!reportResponse.ok || !messageResponse.ok) throw new Error('无法读取历史报告或对话');
-      const [report, messages] = await Promise.all([reportResponse.json(), messageResponse.json()]);
-      if (version !== viewVersion) return;
-      renderReport(report, messages);
+      if (!await loadConversation(session.id, completed.id, version)) return;
       document.querySelector('#progress-intro').textContent = '已恢复最近一份研究报告。';
       setAgentStage('completed', 'completed');
     }
     if (!items.length) {
-      const messagesResponse = await fetch(`${API}/api/sessions/${session.id}/messages`);
-      if (!messagesResponse.ok) throw new Error('无法读取历史对话');
-      const messages = await messagesResponse.json();
-      if (version !== viewVersion) return;
-      renderReport({markdown: '', content: {}}, messages, true);
+      if (!await loadConversation(session.id, null, version)) return;
       showNotice('已恢复历史对话。');
     }
   } catch (cause) { showNotice(`恢复会话失败：${cause.message}`); }
 }
 
-async function classifyMessage(sessionId, content) {
-  const response = await fetch(`${API}/api/sessions/${sessionId}/intent`, {
+async function requestJSON(path, options, fallback) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error?.detail || fallback || `请求失败：HTTP ${response.status}`);
+  }
+  if (response.status !== 204) return response.json();
+}
+
+function postJSON(path, body, fallback) {
+  return requestJSON(path, {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({content, source_mode:scopeMode.value}),
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || '无法判断消息意图');
+    body: JSON.stringify(body),
+  }, fallback);
+}
+
+async function loadConversation(sessionId, taskId, version) {
+  const [messages, report] = await Promise.all([
+    requestJSON(`/api/sessions/${sessionId}/messages`, {}, '无法读取对话记录'),
+    taskId && requestJSON(`/api/tasks/${taskId}/report`, {}, '无法读取研究报告'),
+  ]);
+  if (version !== viewVersion || (taskId && window.activeTaskId !== taskId)) return false;
+  renderReport(report || {markdown: '', content: {}}, messages, !taskId);
+  return true;
+}
+
+async function classifyMessage(sessionId, content) {
+  const result = await postJSON(`/api/sessions/${sessionId}/intent`, {
+    content, source_mode: scopeMode.value,
+  }, '无法判断消息意图');
   return result.intent;
 }
 
-async function sendMessage(sessionId, content, intent) {
-  const response = await fetch(`${API}/api/sessions/${sessionId}/messages`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, clarify_intent: intent === 'clarify',
-      ...(intent === 'document' ? requestScope('documents') : intent === 'follow_up' ? requestScope() : {}) }),
+function sendMessage(sessionId, content, intent) {
+  const scope = intent === 'document' ? requestScope('documents')
+    : intent === 'follow_up' ? requestScope() : {};
+  return postJSON(`/api/sessions/${sessionId}/messages`, {
+    content, clarify_intent: intent === 'clarify', ...scope,
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || `请求失败：HTTP ${response.status}`);
-  return result;
 }
 
 async function startResearch(sessionId, productIdea, targetMarket, version) {
-  const response = await fetch(`${API}/api/sessions/${sessionId}/tasks`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      ...requestScope(),
-      idea: productIdea,
-      target_market: targetMarket,
-      research_focus: researchFocus.value.trim(),
-    }),
-  });
-  if (!response.ok) throw new Error((await response.json()).detail || `创建任务失败：HTTP ${response.status}`);
-  const task = await response.json();
+  const task = await postJSON(`/api/sessions/${sessionId}/tasks`, {
+    ...requestScope(),
+    idea: productIdea,
+    target_market: targetMarket,
+    research_focus: researchFocus.value.trim(),
+  }, '创建任务失败');
   if (version !== viewVersion) return;
   window.activeTaskId = task.id;
   lastSequence = 0;
@@ -437,7 +434,7 @@ function connectEvents(taskId, afterSequence = lastSequence) {
   clearTimeout(reconnectTimer);
   socket?.close();
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  socket = new WebSocket(`${scheme}//${location.host}${API}/api/tasks/${taskId}/events/ws?after=${afterSequence}`);
+  socket = new WebSocket(`${scheme}//${location.host}/api/tasks/${taskId}/events/ws?after=${afterSequence}`);
   const currentSocket = socket;
   socket.onmessage = async ({ data }) => {
     if (currentSocket !== socket || window.activeTaskId !== taskId) return;
@@ -476,8 +473,8 @@ function connectEvents(taskId, afterSequence = lastSequence) {
       setAgentStage('completed', 'completed');
       const sessionId = activeSessionId;
       const [response, historyResponse] = await Promise.all([
-        fetch(`${API}/api/tasks/${taskId}/report`),
-        fetch(`${API}/api/sessions/${sessionId}/messages`),
+        fetch(`/api/tasks/${taskId}/report`),
+        fetch(`/api/sessions/${sessionId}/messages`),
       ]);
       if (currentSocket !== socket || window.activeTaskId !== taskId) return;
       if (response.ok) {
@@ -488,7 +485,7 @@ function connectEvents(taskId, afterSequence = lastSequence) {
       }
       showNotice('研究报告已生成。');
       cancelButton.hidden = true;
-      const tasksResponse = await fetch(`${API}/api/sessions/${sessionId}/tasks`);
+      const tasksResponse = await fetch(`/api/sessions/${sessionId}/tasks`);
       if (tasksResponse.ok) renderTaskHistory(await tasksResponse.json());
     } else if (event.type === 'task_cancelled') {
       taskFinished = true;
@@ -513,13 +510,9 @@ retryButton.addEventListener('click', async () => {
   retryButton.disabled = true;
   retryButton.textContent = '正在安排…';
   try {
-    const history = await fetch(`${API}/api/tasks/${taskId}/events`);
-    if (!history.ok) throw new Error('无法读取任务进度');
-    const events = await history.json();
+    const events = await requestJSON(`/api/tasks/${taskId}/events`, {}, '无法读取任务进度');
     const after = events.reduce((latest, item) => Math.max(latest, item.sequence), 0);
-    const response = await fetch(`${API}/api/tasks/${taskId}/retry`, {method: 'POST'});
-    const task = await response.json();
-    if (!response.ok) throw new Error(task.detail || '无法重新尝试任务');
+    const task = await requestJSON(`/api/tasks/${taskId}/retry`, {method: 'POST'}, '无法重新尝试任务');
     taskFinished = false;
     lastSequence = after;
     retryButton.hidden = true;
@@ -542,9 +535,7 @@ cancelButton.addEventListener('click', async () => {
   cancelButton.disabled = true;
   cancelButton.textContent = '正在取消…';
   try {
-    const response = await fetch(`${API}/api/tasks/${window.activeTaskId}/cancel`, {method: 'POST'});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || '无法取消任务');
+    await requestJSON(`/api/tasks/${window.activeTaskId}/cancel`, {method: 'POST'}, '无法取消任务');
     taskFinished = true;
     setThinking(false);
     cancelButton.hidden = true;
@@ -561,9 +552,7 @@ cancelButton.addEventListener('click', async () => {
 
 async function refreshSystemStatus() {
   try {
-    const response = await fetch(`${API}/api/system/status`);
-    if (!response.ok) throw new Error();
-    const status = await response.json();
+    const status = await requestJSON('/api/system/status');
     const labels = [
       ['chat_model', '聊天模型', 'configured'],
       ['tavily', 'Tavily', 'configured'],
@@ -600,7 +589,7 @@ function renderTaskHistory(items) {
     button.textContent = `研究 ${items.length - index} · ${labels[item.status] || item.status}`;
     button.disabled = item.status !== 'succeeded';
     button.addEventListener('click', async () => {
-      const response = await fetch(`${API}/api/tasks/${item.id}/report`);
+      const response = await fetch(`/api/tasks/${item.id}/report`);
       if (!response.ok) return;
       window.activeTaskId = item.id;
       renderReport(await response.json());
@@ -634,19 +623,8 @@ form.addEventListener('submit', async (event) => {
       button.textContent = '正在回复…';
       await sendMessage(sessionId, productIdea, intent);
       if (version !== viewVersion) return;
-      const history = await fetch(`${API}/api/sessions/${sessionId}/messages`);
-      if (!history.ok) throw new Error('无法读取对话记录');
-      const messages = await history.json();
-      if (version !== viewVersion) return;
-      if (window.activeTaskId && lastReportMarkdown) {
-        const reportResponse = await fetch(`${API}/api/tasks/${window.activeTaskId}/report`);
-        if (!reportResponse.ok) throw new Error('无法读取研究报告');
-        const report = await reportResponse.json();
-        if (version !== viewVersion) return;
-        renderReport(report, messages);
-      } else {
-        renderReport({markdown: '', content: {}}, messages, true);
-      }
+      const taskId = lastReportMarkdown ? window.activeTaskId : null;
+      if (!await loadConversation(sessionId, taskId, version)) return;
       showNotice('消息已回复。');
     }
   } catch (cause) {
@@ -655,7 +633,6 @@ form.addEventListener('submit', async (event) => {
   } finally { button.disabled = false; button.innerHTML = '发送 <span aria-hidden="true">↗</span>'; }
 });
 
-document.querySelectorAll('.export-list span').forEach((item) => item.remove());
 loadSessions();
 refreshSystemStatus();
 setInterval(refreshSystemStatus, 30000);

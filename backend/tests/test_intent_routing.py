@@ -36,7 +36,7 @@ async def test_intent_classifier_uses_session_context(monkeypatch, question, cla
             return [SimpleNamespace(role="user", content="研究小团队任务管理工具")]
 
     class FakeDB:
-        async def get(self, model, session_id):
+        async def get(self, model, session_id, *, with_for_update=None):
             return object()
 
         async def execute(self, statement):

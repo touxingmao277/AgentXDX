@@ -349,7 +349,7 @@ def facets(focus):
     return [s.strip() for s in re.split(r"[、，,；;。？！\n]", focus) if keywords(s)]
 
 
-def _missing_topic(focus, candidate, core, used=()):
+def _missing_topic(focus, candidate, core, used):
     """返回补充搜索词和选中的基础主题。"""
     rows = [r for r in core if r["competitor"] == candidate.name]
     topics = facets(focus)
@@ -373,11 +373,6 @@ def _missing_topic(focus, candidate, core, used=()):
     if hint and compact(hint) not in compact(topic):
         question += " " + hint[:80]
     return question[:180], topic
-
-
-def missing_topic(focus, candidate, core, used=()):
-    """按当前竞品已有证据选择主题，优先补齐未覆盖的流程动作。"""
-    return _missing_topic(focus, candidate, core, used)[0]
 
 
 def missing_topics(focus, candidates, core):

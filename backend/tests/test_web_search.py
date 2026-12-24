@@ -6,7 +6,6 @@ from backend.app.knowledge.evidence import number_sources
 from backend.app.orchestration.web_search import (
     LiveSearch,
     clean,
-    grade_source,
     match_revision,
     normalize_url,
     select_unique,
@@ -15,13 +14,6 @@ from backend.app.orchestration.web_search import (
 
 def test_evidence_identity_and_origin():
     candidate = Candidate(name="妙记", official_domain="example.com")
-    assert grade_source("https://help.example.com/price", "妙记价格", candidate) == "A"
-    assert (
-        grade_source("https://cloud.example.com/developer/article/1", "妙记官方", candidate) == "D"
-    )
-    assert grade_source("https://notexample.com/help", "妙记官方", candidate) == "unknown"
-    assert grade_source("https://36kr.com/p/1", "资讯", candidate) == "B"
-    assert grade_source("https://foo.cnblogs.com/1", "妙记官方", candidate) == "C"
     assert (
         normalize_url("https://EXAMPLE.com:443/x/?utm_source=test&b=2&a=1#part")
         == "https://example.com/x?a=1&b=2"

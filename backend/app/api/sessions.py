@@ -50,8 +50,13 @@ async def list_sessions(db: AsyncSession = Depends(get_session)) -> list[Researc
 async def get_session_by_id(
     session_id: UUID, db: AsyncSession = Depends(get_session)
 ) -> ResearchSession:
-    result = await db.execute(select(ResearchSession).where(ResearchSession.id == session_id))
-    session = result.scalar_one_or_none()
+    return await require_session(db, session_id)
+
+
+async def require_session(
+    db: AsyncSession, session_id: UUID, *, lock: bool = False
+) -> ResearchSession:
+    session = await db.get(ResearchSession, session_id, with_for_update=True if lock else None)
     if session is None:
         raise HTTPException(status_code=404, detail="找不到这个研究会话")
     return session
@@ -61,8 +66,7 @@ async def get_session_by_id(
 async def list_session_tasks(
     session_id: UUID, db: AsyncSession = Depends(get_session)
 ) -> list[dict]:
-    if await db.get(ResearchSession, session_id) is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
+    await require_session(db, session_id)
     result = await db.execute(
         select(Task).where(Task.session_id == session_id).order_by(Task.created_at.desc())
     )
@@ -88,15 +92,8 @@ async def list_session_tasks(
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_session(session_id: UUID, db: AsyncSession = Depends(get_session)) -> Response:
-    result = await db.execute(
-        select(ResearchSession).where(ResearchSession.id == session_id).with_for_update()
-    )
-    session = result.scalar_one_or_none()
-    if session is None:
-        raise HTTPException(status_code=404, detail="找不到这个研究会话")
-    tasks = list(
-        (await db.execute(select(Task).where(Task.session_id == session_id))).scalars().all()
-    )
+    session = await require_session(db, session_id, lock=True)
+    tasks = (await db.scalars(select(Task).where(Task.session_id == session_id))).all()
     if any(task.status in {"pending", "running"} for task in tasks):
         raise HTTPException(status_code=409, detail="会话中有正在进行的研究，请等待任务结束后删除")
 

@@ -24,6 +24,11 @@ from backend.mcp_server import server
 @pytest.mark.parametrize(
     "host, path, title, expected",
     [
+        ("help.vendor.cn", "/price", "妙记价格", ("vendor_candidate", "documentation", "A")),
+        ("cloud.vendor.cn", "/developer/article/1", "妙记官方", ("community", "discussion", "D")),
+        ("notvendor.cn", "/help", "妙记官方", ("third_party", "other", "unknown")),
+        ("36kr.com", "/p/1", "资讯", ("media", "report", "B")),
+        ("foo.cnblogs.com", "/1", "妙记官方", ("third_party", "blog", "C")),
         ("docs.vendor.cn", "/install", "安装", ("vendor_candidate", "documentation", "A")),
         ("vendor.cn", "/features/abc", "功能", ("vendor_candidate", "product", "A")),
         ("vendor.cn", "/plans", "价格", ("vendor_candidate", "pricing", "A")),

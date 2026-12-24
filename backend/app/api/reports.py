@@ -37,22 +37,13 @@ async def export_report(
     report = await db.scalar(select(Report).where(Report.task_id == task_id))
     if report is None:
         raise HTTPException(status_code=404, detail="研究报告尚未生成")
+    headers = {"Content-Disposition": f'attachment; filename="research-{task_id}.{format}"'}
     if format == "md":
-        return Response(
-            content=report.markdown,
-            media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="research-{task_id}.md"'},
-        )
+        return Response(report.markdown, media_type="text/markdown; charset=utf-8", headers=headers)
     if format == "docx":
         content = to_docx(report.markdown)
         media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        suffix = "docx"
     else:
         content = to_pdf(report.markdown)
         media_type = "application/pdf"
-        suffix = "pdf"
-    return StreamingResponse(
-        BytesIO(content),
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="research-{task_id}.{suffix}"'},
-    )
+    return StreamingResponse(BytesIO(content), media_type=media_type, headers=headers)

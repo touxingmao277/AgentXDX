@@ -14,7 +14,6 @@ from backend.app.agents.schemas import (
     ProductProposal,
     ResearchFindings,
 )
-from backend.app.api import tasks as task_api
 from backend.app.config import get_settings
 from backend.app.main import app
 from backend.app.workers import research as worker
@@ -75,7 +74,7 @@ async def test_full_research_flow_uses_fake_model_search_and_cleans_up(monkeypat
             }
         ]
 
-    monkeypatch.setattr(task_api, "create_pool", create_pool)
+    monkeypatch.setattr("backend.app.infrastructure.redis.create_pool", create_pool)
     monkeypatch.setattr(worker, "ChatOpenAI", lambda **_kwargs: FakeModel())
     monkeypatch.setattr(worker, "_search_with_mcp", fake_search)
 

@@ -11,19 +11,18 @@ from uuid import uuid4
 
 from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.schema import CreateSchema
 
 from backend.app.application.task_errors import KnowledgeError
 from backend.app.config import get_settings
-from backend.app.domain.models import Base, Document, DocumentChunk, Session
+from backend.app.domain.models import Document, DocumentChunk, Session
 from backend.app.infrastructure import embeddings
 from backend.app.knowledge import reranker
 from backend.app.knowledge.ingestion import index_document
 from backend.app.knowledge.retrieval import retrieve
 from evals import storage
+from evals.database import isolated_sessions
+from evals.pricing import price_for
 from evals.retrieval_metrics import render, score, summary
-from evals.runner import price_for
 
 DATA = storage.ROOT / "datasets/retrieval_v1"
 HASH = "0bfeeab707a0f48388553c41267492a5d53e672681f474609b6c81727edfdcf3"
@@ -47,19 +46,11 @@ def dataset():
 
 @asynccontextmanager
 async def environment():
-    schema = "agentd_retrieval"
-    engine = create_async_engine(
-        get_settings().database_url, execution_options={"schema_translate_map": {None: schema}}
-    )
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
-    session_id = uuid4()
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(CreateSchema(schema, if_not_exists=True))
-            await conn.run_sync(
-                Base.metadata.create_all,
-                tables=[m.__table__ for m in (Session, Document, DocumentChunk)],
-            )
+    tables = (Session, Document, DocumentChunk)
+    async with isolated_sessions(
+        get_settings().database_url, "agentd_retrieval", tables
+    ) as sessions:
+        session_id = uuid4()
         async with sessions.begin() as db:
             db.add(Session(id=session_id, title="检索评测 V1"))
         try:
@@ -67,8 +58,6 @@ async def environment():
         finally:
             async with sessions.begin() as db:
                 await db.execute(delete(Session).where(Session.id == session_id))
-    finally:
-        await engine.dispose()
 
 
 async def build(sessions, session_id, docs, keyword_only):

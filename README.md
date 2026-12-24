@@ -4,6 +4,8 @@
 
 [快速启动](#快速启动) · [文档问答](#会话资料与文档问答) · [模型价格](#模型价格与费用估算) · [检索评测](#手动评测检索效果) · [研究评测](#手动评测研究流程) · [本地开发](#本地开发与验证)
 
+[服务自检](#服务自检) · [30 题采集与基线](#快速运行全部-30-题并手动设置-replay-基线) · [已有资料直接回放](#已有资料直接回放) · [查看逐题结果](#查看逐题结果) · [Agent 协作流程](#agent-协作流程) · [系统架构](#系统架构) · [项目结构](#项目结构)
+
 ## 功能概览
 
 | 想做什么 | 操作 | 结果 |
@@ -31,6 +33,15 @@ if (-not (Test-Path -LiteralPath .env)) {
     Copy-Item -LiteralPath .env.example -Destination .env
 }
 ```
+
+按要使用的功能填写 `.env`，各项配置可以逐步补齐。
+
+| 用途 | 需要填写 |
+| --- | --- |
+| 普通对话、研究、Replay | `OPENAI_API_KEY`、`OPENAI_MODEL`，使用兼容服务时填写 `OPENAI_BASE_URL` |
+| 联网研究、Live、采集固定资料 | 在聊天模型配置之外填写 `TAVILY_API_KEY` |
+| 文档向量化、向量检索、语义记忆 | `EMBEDDING_API_KEY`、`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`，输出维度为 1024 |
+| 检索重排 | `RERANK_API_KEY`、完整的 `RERANK_URL`，暂时不用时设 `RERANK_ENABLED=false` |
 
 以下示例使用百炼北京的 [DashScope 地址](https://help.aliyun.com/zh/model-studio/base-url)。按需填写各自的密钥。聊天和嵌入使用各自的基础地址，SDK 会追加请求路径。重排客户端直接向完整的 [文本排序接口](https://help.aliyun.com/zh/model-studio/text-rerank-api) 发送请求。
 
@@ -104,6 +115,19 @@ docker compose logs --tail 100 api worker mcp
 ```
 
 停止服务可运行 `docker compose down`。PostgreSQL 和 Redis 数据保存在 Compose 卷中，删除卷会清除本地记录。
+
+### 服务自检
+
+启动完成后，在 PowerShell 中检查 API、数据库、队列和模型配置。下面两条命令不会发起搜索或模型请求。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+Invoke-RestMethod http://127.0.0.1:8000/api/system/status | ConvertTo-Json -Depth 4
+```
+
+- `/health` 返回 `status: ok` 表示 API 进程可响应。再看 `postgres.healthy` 和 `redis.healthy`，两者分别来自数据库查询和 Redis 连通性检查。
+- `configured` 表示本地配置检查结果。重排还要看 `rerank_model.enabled`。如果任务长时间停在排队阶段，请检查 `docker compose ps` 和 `docker compose logs --tail 100 worker`。
+- 默认工作台通过 Nginx 同源代理访问 `/api/`。如果单独启动前端并跨域访问 API，把 `FRONTEND_ORIGIN` 设为浏览器实际访问的协议、主机和端口，例如 `http://127.0.0.1:5173`。API 的监听地址和端口由 Uvicorn 启动参数决定。
 
 ## 会话资料与文档问答
 
@@ -217,6 +241,8 @@ uv run python -m evals.retrieval --baseline RUN_ID
 
 完成检索后，在 `evals/results/retrieval/<运行编号>/` 生成 `report.md` 和 `result.json`。只有完整、无失败且无降级的 50 题运行可设为基线。检索评测没有续跑选项，中断后需重新运行。以策略为单位保存基线，后续同策略全量运行自动展示“本次值减基线值”。部分题目不和全量结果比较。出现逐题错误或检索降级时，命令会在写完报告后以非零状态退出。若出现“重排不可用”，请核对完整请求路径、密钥、模型权限和响应字段。降级结果无法代表重排效果。配置检查失败或建库失败时不会生成完整报告。
 
+如果用 `--strategy all` 跑完 50 题，执行一次 `--baseline RUN_ID` 会分别保存这轮包含的四种策略。只跑一种策略时，仅更新对应策略的基线。基线文件位于 `evals/baselines/retrieval_v1_策略名.json`。
+
 [检索评测集 V1](evals/datasets/retrieval_v1) 使用原创虚构业务资料。5 份 PDF、5 份 DOCX 和 10 份 MD 对应精确匹配、语义匹配、跨段落、多文档及无答案问题各 10 道。启动前校验文件摘要，仅 `corpus/` 参与建库，仅 `questions.json` 的问题文本用于检索。`gold.json` 中的参考答案和 63 处证据用于事后评分。片段边界改变后仍按文档、页码、章节和去除空白后的原文匹配。
 
 | 指标 | 口径 |
@@ -244,6 +270,8 @@ uv run python -m evals.retrieval --baseline RUN_ID
 | 检查完整研究流程 | `--mode live` | Tavily 搜索和聊天模型 |
 | 对比模型或 Prompt 的改动，保持搜索资料相同 | `--mode replay` | 聊天模型，搜索结果从本地读取 |
 | 查看历史、指定基线或比较两次已有结果 | `--list`、`--baseline`、`--compare` | 只读写本地文件 |
+| 一次采集并回放全部 30 题 | `--prepare-and-replay` | 采集调用搜索和聊天模型，校验通过后回放再次调用聊天模型 |
+| 离线整理已有固定资料 | `--refine-fixtures v1` | 从已有摘录生成新版本，不调用搜索或模型 |
 
 ### 第二步　确认模型与价格
 
@@ -252,6 +280,27 @@ uv run python -m evals.retrieval --baseline RUN_ID
 对比模型或提示词时，先确认[结构化输出配置](#聊天模型的结构化输出)。`report.md` 在总览和逐题结果中列出实际请求模式及降级次数，对照报告也显示基线使用的模式。模式切换会增加请求次数，与任务重试和质疑返工分别计数。若服务未返回部分请求的用量，完整费用会显示为未知。
 
 `result.json` 的 `structured_output_method` 保存配置值，`summary.output_methods` 按模式统计请求次数（含失败请求），`summary.fallbacks` 记录降级总数。每题的 `calls` 按顺序记录 Agent、实际模式 `method` 和触发本次切换的上一模式 `fallback_from`。直接命中缓存不计为降级。
+
+### 已有资料直接回放
+
+**先区分资料版本号和运行编号。** `--fixtures` 使用 `evals/fixtures/` 下面的资料目录名，例如 `v6`。`--resume`、`--baseline` 和 `--compare` 使用 `evals/results/` 下面的运行编号。下文的 `v6` 仅为示例，请换成自己的资料版本。
+
+```powershell
+# 只检查本地资料，不调用模型
+$fixture = 'v6'
+uv run python -m evals.runner --check-fixtures $fixture
+```
+
+检查输出中的题数和“完整基线资料”。`可用 3/3 题` 表示试采的三题都能读取，仍需采集 30 题才能定基线。若显示 `可用 30/30 题` 且 `完整基线资料 是`，可以直接使用下面的命令，跳过重新采集。
+
+```powershell
+# 已有完整资料时仅需数据库、Redis 和聊天模型。最后一条命令会产生模型费用。
+docker compose up -d --wait postgres redis
+uv run alembic upgrade head
+uv run python -m evals.runner --mode replay --fixtures $fixture
+```
+
+比较不同模型或 Prompt 时请显式指定同一份资料。省略 `--fixtures` 时程序会读取 `evals/fixtures/default_v2.json`，它指向的版本可能早于最近一次采集。
 
 ### 快速运行全部 30 题并手动设置 Replay 基线
 
@@ -275,6 +324,29 @@ uv run python -m evals.runner --list
 - 采集阶段若中断或出现资料异常，回放不会启动。用 `--retry-fixtures vN` 补采异常题，再用 `--mode replay --fixtures vM` 回放补采生成的版本。
 - 回放阶段若中断，使用 `uv run python -m evals.runner --resume REPLAY_ID` 续跑。已经结束的失败题会计入指标。重新执行组合命令会再次付费采集。
 - 比较模型或提示词时，使用 `uv run python -m evals.runner --mode replay --fixtures vN` 指定基线使用的同一份资料。设置基线时会复核资料哈希。旧结果仍可查看。
+
+### 查看逐题结果
+
+先用 `--list` 核对运行编号、模式、模型、题数和资料版本。下面的命令只读取本地结果，适用于 3 题试跑和 30 题全量评测。
+
+```powershell
+uv run python -m evals.runner --list
+$runId = 'REPLAY_ID'  # 换成运行编号
+$dir = Join-Path '.\evals\results' $runId
+Get-Content -Encoding UTF8 (Join-Path $dir 'report.md')
+$run = Get-Content -Raw -Encoding UTF8 (Join-Path $dir 'result.json') | ConvertFrom-Json
+$run.summary | Select-Object n, successes, fixture_errors, review_pass, coverage, ownership, support, revision, repair_success, seconds, avg_tokens, avg_cost
+
+# 以第一题为例，按需换成其他题号
+$case = $run.rows.case_001
+$case.diagnostics | Format-List
+$case.reviews | ConvertTo-Json -Depth 8
+$case.report.citation_checks | ConvertTo-Json -Depth 8
+```
+
+1. 先核对 `n`、`successes`、`fixture_errors`。例如 30 题里有 2 题资料异常，其余 28 题全部成功，有效任务成功率为 100%，全量成功率为 93.3%。
+2. 再看 `review_pass` 和 `repair_success`。有报告的题也可能未通过最终审核。遇到返工题，按顺序查看 `reviews`，对照首次质疑、修改目标和复审意见。
+3. 最后用 `coverage`、`ownership` 和 `support` 区分引用是否齐全、是否属于对应竞品、摘录是否支持结论。抽查价格、数量或功能限制时，可从 `citation_checks` 找到引用编号，再和报告里的来源摘录核对。
 
 ### 第三步　准备与检查 Replay 固定资料
 
@@ -359,6 +431,10 @@ uv run python -m evals.runner --mode replay --fixtures v1 --cases case_001 case_
 
 每完成一题都会原子保存结果。按 Ctrl+C 停止后，续跑会跳过已有结果的题目（包括已记录的失败题）。当时正在执行的题从头开始，之前未入档的调用可能已扣费。模型、结构化输出模式、提示词与输出结构、价格或资料变更后需另开一轮。旧版中断任务可通过 `--mode replay --fixtures` 复用已保存的 Live 搜索资料。历史对比要求旧结果覆盖新结果的题号，输出到新结果目录下的 `vs_旧编号.md`。
 
+**续跑和新开一轮的区别**　`prompt_hash` 会校验结构化输出、工作流、搜索、资料采集、引用检查和审核等模块的源码。即使只重构代码，也可能影响 `--resume` 和 `--retry-fixtures`。遇到版本不匹配时，已有的完整资料通过检查后仍可用 `--mode replay --fixtures 版本号` 开新一轮。旧结果可以继续查看。
+
+研究评测按模式、题集、评分版本、资料哈希和适用的资料格式匹配基线。更换模型或 Prompt 后可用同一版本资料比较。重新采集或离线清洗产生新哈希时，需要单独管理对应基线。
+
 ### 评测口径
 
 题集仍为 V1，固定 6 个行业，每个行业 5 题，简单、中等、困难各 10 题。启动时校验内容。`review` 中的核查提示和参考产品只供人工检查。评分规则为 V3，固定资料格式为 V2，搜索策略为 4。旧报告和旧基线保留，跨评分版本或跨资料版本不做基线对比。
@@ -437,6 +513,8 @@ flowchart LR
 4. **质疑 Agent** 检查事实是否引用来源、识别冲突与无依据断言，并给出修正目标：补充资料、修改分析、修改方案或无需返工。需要访谈的假设及无法解决的资料缺口直接写入报告。一次研究最多自动返工一次；补充资料会从研究节点继续，分析和方案修改则从对应节点继续。
 5. **报告生成** 将竞品、分析、建议、假设、限制和来源合并为结构化内容及 Markdown。
 
+补搜没有找到新证据时，研究 Agent 会沿用已有资料，删去或收窄无法支撑的断言。复审会检查目标内容是否真的改变，以及上轮要求修正的事实是否原样保留。修正完成且没有阻断性错误时，剩余疑问会列入限制说明。阅读报告时可同时检查审核结论和这些限制。
+
 LangGraph 状态显式保存任务输入、来源、竞品、分析、方案、审核意见和返工次数。每个角色使用结构化输出模型，减少后续节点依赖自由文本猜测字段。
 
 #### 两阶段搜索与定向补搜
@@ -497,6 +575,12 @@ flowchart TD
 - 文档问答只用勾选范围内的片段作为证据。上一条用户问题帮助理解“它”“这款产品”等指代。回答没有有效的文档引用时，页面提示资料不足。
 - 研究任务独立保存输入、事件、来源、结构化报告和 Markdown。删除整个会话会一并清理消息、摘要、语义记忆、文档、研究版本和检查点。请先取消或等待进行中的研究结束。
 
+### 任务进度与断线恢复
+
+研究任务创建后，响应中的 `id` 就是下方路径中的 `{task_id}`。查看历史进度可请求 `GET /api/tasks/{task_id}/events?after=5`，实时订阅使用 `/api/tasks/{task_id}/events/ws?after=5`。这里的 `5` 是客户端最后收到的事件序号，首次连接可以从 `0` 开始。
+
+系统先把事件写入 PostgreSQL，再通过 Redis 发布通知。重新连接时按序从数据库补发后续事件。实时通知出现跳号时也会补查，已发送的序号会跳过。命令行评测使用独立队列，评测事件不会推送到工作台。
+
 ## Docker 沙箱边界
 
 沙箱示例在独立容器中统计输入文本的字符数和行数，不执行网页脚本、用户提供的程序或任意 Shell 命令。容器关闭网络、使用非 root 用户、只读根文件系统、移除 Linux capabilities，并设置 CPU、内存、进程和运行时间限制；不挂载宿主目录或 Docker socket，也不向容器传递模型和 Tavily 密钥。
@@ -547,6 +631,9 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 - [研究评测测试](backend/tests/test_evaluations.py)使用 ARQ、Redis 和 PostgreSQL，模拟 30 题 Live 和 Replay。测试结果写入 pytest 临时目录，数据库记录保留在测试库的 `agentd_eval` 中。
 - [知识库测试](backend/tests/test_knowledge.py)检查独立模型配置、63 处证据定位、四种策略、基线差值、文档上传重试、会话隔离和删除后的引用快照。
 - [完整研究流程测试](backend/tests/test_full_workflow.py)在完整测试套件中验证报告生成、三种格式导出、同一会话创建新版本和删除会话。
+- [来源质量测试](backend/tests/test_search_quality.py)覆盖候选厂商域名、页面类型、来源分级、正文选段和搜索范围。
+- [引用与审核测试](backend/tests/test_evidence_quality.py)覆盖事实与摘录的关联、引用修正、补搜主题选择和返工复审。
+- [任务管理测试](backend/tests/test_task_management.py)和[重试测试](backend/tests/test_retry.py)覆盖取消、事件跳号补发、重复通知过滤和入队失败后的连接关闭。
 
 ## 项目结构
 
@@ -558,6 +645,7 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 | [backend/tests](backend/tests) | 单元测试和集成测试 |
 | [evals](evals) | 两套手动评测、冻结题集、费用配置和报告生成 |
 | [frontend](frontend) | 工作台页面和 Nginx 代理 |
+| [docs](docs) | 按主题阅读[研究评测](docs/evaluation.md)、[文档检索](docs/retrieval.md)、[模型配置](docs/models.md)和[开发指南](docs/development.md) |
 
 <details>
 <summary>展开查看文件说明</summary>
@@ -574,12 +662,19 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 ├── compose.yaml                               # 编排 PostgreSQL、Redis、API、worker、MCP 和前端服务
 ├── pyproject.toml                             # Python 项目元数据、依赖组及 pytest/Ruff 配置
 ├── uv.lock                                    # 锁定 Python 依赖版本，保证安装结果可复现
+├── docs/
+│   ├── development.md                         # 本地开发、回归验证和架构
+│   ├── evaluation.md                          # 研究评测、资料管理和基线
+│   ├── models.md                              # 模型配置、结构化输出和价格
+│   └── retrieval.md                           # 会话资料、混合检索和检索评测
 ├── evals/
 │   ├── __init__.py                            # 评测模块
 │   ├── datasets/research_v1.json              # 已冻结的 30 题和人工核查要点
 │   ├── datasets/retrieval_v1/                 # 冻结文档、提问和标准证据
 │   ├── retrieval.py                           # 检索评测入口、隔离建库和基线比较
 │   ├── retrieval_metrics.py                   # 证据定位、评分和报告
+│   ├── database.py                            # 研究与检索评测共用的隔离数据库会话
+│   ├── pricing.py                             # 读取并校验模型价格和计费档位
 │   ├── pricing.json                           # 模型计价配置
 │   ├── runner.py                              # 手动执行、恢复、指定基线和历史比较
 │   ├── fixtures_v2.py                         # 版本化采集、离线完整性检查和异常题重采
@@ -634,6 +729,9 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │   │   │   └── summary.py                     # 每个会话维护一份当前摘要，只增量总结新退出窗口的消息
 │   │   ├── orchestration/
 │   │   │   ├── __init__.py                    # orchestration Python 包标记
+│   │   │   ├── citations.py                   # 引用核验、证据关联和自动补引
+│   │   │   ├── review.py                      # 审核约束、返工目标与复审
+│   │   │   ├── search_quality.py              # 来源判定、正文选段和缺失主题选择
 │   │   │   ├── graph.py                       # 定义 LangGraph 状态、Agent 节点、审核路由和有限返工
 │   │   │   └── web_search.py                  # 两阶段搜索、来源分级和固定证据匹配
 │   │   └── workers/
@@ -653,6 +751,8 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 │   │       ├── 0004_task_error_code.py        # 为任务保存可展示的错误类别
 │   │       └── 0005_documents.py              # 文档、片段、向量及 GIN 索引
 │   └── tests/
+│       ├── test_evidence_quality.py           # 事实引用、补搜主题与审核返工
+│       ├── test_search_quality.py             # 来源归属、页面分级、相关性与检索范围
 │       ├── test_context.py                    # 验证上下文预算、历史裁剪和摘要处理
 │       ├── test_evaluations.py                # 验证题集、回放、用量计分、续跑和基线
 │       ├── test_fixtures_v2.py                # 验证资料采集、校验与异常题重采

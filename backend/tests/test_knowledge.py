@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from backend.app.agents.schemas import Critique, evidence_ids
-from backend.app.api import conversation, documents, tasks
+from backend.app.api import conversation
 from backend.app.application.task_errors import KnowledgeError
 from backend.app.config import Settings, get_settings
 from backend.app.domain.models import Document, DocumentChunk
@@ -294,8 +294,9 @@ async def test_session_documents_and_research(models, monkeypatch):
     monkeypatch.setattr(research, "SessionFactory", sessions)
     monkeypatch.setattr(SemanticMemory, "remember", AsyncMock())
     queue = AsyncMock()
-    for module in [tasks, documents]:
-        monkeypatch.setattr(module, "create_pool", AsyncMock(return_value=queue))
+    monkeypatch.setattr(
+        "backend.app.infrastructure.redis.create_pool", AsyncMock(return_value=queue)
+    )
     web = AsyncMock(return_value=[dict(title="联网", url="https://example.com", snippet="内容")])
     monkeypatch.setattr(research, "_search_with_mcp", web)
 

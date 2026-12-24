@@ -4,7 +4,6 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
-from langchain_openai import OpenAIEmbeddings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +29,7 @@ class SemanticMemory:
         self.settings = settings
 
     async def _embed(self, content: str) -> list[float]:
-        model = client(self.settings, OpenAIEmbeddings)
+        model = client(self.settings)
         vector = await model.aembed_query(content)
         if len(vector) != EMBEDDING_DIMENSIONS:
             raise ValueError("嵌入模型返回的维度与数据库不一致")

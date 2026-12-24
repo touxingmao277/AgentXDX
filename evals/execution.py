@@ -3,7 +3,7 @@
 import asyncio
 import signal
 import time
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from uuid import uuid4
 
 from arq import create_pool
@@ -11,15 +11,14 @@ from arq.worker import Worker
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.schema import CreateSchema
 
 from backend.app.agents.schemas import Candidate
 from backend.app.api.sessions import CreateSessionRequest, create_session
 from backend.app.api.tasks import CreateTaskRequest, submit_task
-from backend.app.domain.models import Base, Report, Task
+from backend.app.domain.models import Message, Report, Session, Source, Task, TaskEvent
 from backend.app.orchestration.web_search import LiveSearch, discovery_query, match_revision
 from backend.app.workers import research
+from evals.database import isolated_sessions
 from evals.metrics import AGENTS, grade
 from evals.report import format_diagnostic
 
@@ -168,30 +167,12 @@ class Trace(BaseCallbackHandler):
 
 @asynccontextmanager
 async def environment():
-    # 仅创建研究链路用到的表，不访问 public 中的业务记录和语义记忆。
-    schema = "agentd_eval"
-    engine = create_async_engine(
-        research.settings.database_url,
-        execution_options={"schema_translate_map": {None: schema}},
-    )
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(CreateSchema(schema, if_not_exists=True))
-            tables = [
-                Base.metadata.tables[name]
-                for name in ("sessions", "tasks", "messages", "sources", "task_events", "reports")
-            ]
-            await conn.run_sync(Base.metadata.create_all, tables=tables)
-        pool = await create_pool(research.WorkerSettings.redis_settings)
-        try:
-            yield (
-                async_sessionmaker(engine, expire_on_commit=False, info={"publish_events": False}),
-                pool,
-            )
-        finally:
-            await pool.aclose()
-    finally:
-        await engine.dispose()
+    tables = (Session, Task, Message, Source, TaskEvent, Report)
+    async with (
+        isolated_sessions(research.settings.database_url, "agentd_eval", tables) as sessions,
+        aclosing(await create_pool(research.WorkerSettings.redis_settings)) as pool,
+    ):
+        yield sessions, pool
 
 
 async def execute(env, case, fixtures, mcp_url, price):

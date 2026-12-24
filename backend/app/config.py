@@ -10,9 +10,6 @@ StructuredOutputMethod = Literal["auto", "json_schema", "function_calling", "jso
 
 
 class Settings(BaseSettings):
-    app_env: str = "local"
-    app_host: str = "127.0.0.1"
-    app_port: int = 8000
     database_url: str = "postgresql+asyncpg://research:research-local@127.0.0.1:5432/research"
     redis_url: str = "redis://127.0.0.1:6379/0"
     openai_api_key: str = ""

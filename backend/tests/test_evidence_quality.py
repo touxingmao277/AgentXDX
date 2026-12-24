@@ -12,7 +12,7 @@ from backend.app.agents.schemas import (
 from backend.app.orchestration.citations import check_fact, context, strength, unique_gaps, verify
 from backend.app.orchestration.graph import build_research_graph
 from backend.app.orchestration.review import before_revision, enforce
-from backend.app.orchestration.search_quality import match_score, missing_topic, missing_topics
+from backend.app.orchestration.search_quality import match_score, missing_topics
 from backend.app.orchestration.web_search import clean, rank, select_unique
 from evals import metrics
 
@@ -153,8 +153,7 @@ def test_real_guide_can_span_child_steps():
 def test_gap_driven_search_and_off_topic_rejection():
     c = Candidate(name="鲸采云SRM", official_domain="example.org", evidence_focus="含税价")
     focus = "含税价、交期、最小起订量比较，报价转订单"
-    assert missing_topic(focus, c, []).startswith("报价转订单")
-    assert missing_topic(focus, c, []) == "报价转订单 含税价"
+    assert missing_topics(focus, [c], []) == ["报价转订单 含税价"]
     rows = clean(
         [
             source(1, c.name, "SRM系统订阅费的报价构成与收费方式"),

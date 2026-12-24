@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from backend.app.domain.models import EMBEDDING_DIMENSIONS, Memory
+from backend.app.infrastructure import embeddings
 from backend.app.memory import semantic
 
 
@@ -31,7 +32,7 @@ async def test_user_memory_uses_1024_dimensions_and_text_input(monkeypatch):
         def add(self, item):
             saved.append(item)
 
-    monkeypatch.setattr(semantic, "OpenAIEmbeddings", FakeEmbedding)
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddings", FakeEmbedding)
     session_id = uuid4()
     await semantic.SemanticMemory(settings()).remember(FakeDatabase(), session_id, "独立书店")
     assert EMBEDDING_DIMENSIONS == Memory.__table__.c.embedding.type.dim == 1024
@@ -48,7 +49,7 @@ async def test_incorrect_configuration_degrades_without_model_call(monkeypatch):
     def fail_if_called(**kwargs):
         raise AssertionError("维度不匹配时不应调用模型")
 
-    monkeypatch.setattr(semantic, "OpenAIEmbeddings", fail_if_called)
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddings", fail_if_called)
     memory = semantic.SemanticMemory(settings(dimensions=1536))
     result = await memory.find(None, uuid4(), "问题")
     assert result.contents == []
@@ -63,7 +64,7 @@ async def test_embedding_failure_keeps_chat_available(monkeypatch):
         async def aembed_query(self, text):
             raise RuntimeError("供应商不可用")
 
-    monkeypatch.setattr(semantic, "OpenAIEmbeddings", FailingEmbedding)
+    monkeypatch.setattr(embeddings, "OpenAIEmbeddings", FailingEmbedding)
     memory = semantic.SemanticMemory(settings())
     result = await memory.find(None, uuid4(), "问题")
     assert result.contents == []

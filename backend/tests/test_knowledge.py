@@ -26,13 +26,38 @@ from backend.app.main import app
 from backend.app.memory.semantic import SemanticMemory
 from backend.app.workers import research
 from backend.tests.test_full_workflow import FakeModel
-from evals import retrieval as benchmark
-from evals import storage
-from evals.retrieval_metrics import score, summary
+from evals.common import storage
+from evals.rag import runner as benchmark
+from evals.rag.metrics import score, summary
+from evals.research import storage as research_storage
 
 integration = pytest.mark.skipif(
     os.getenv("AGENTD_EVAL_INTEGRATION") != "1", reason="需要测试数据库"
 )
+
+
+def test_eval_artifacts_are_separate():
+    assert research_storage.RESULTS == storage.ARTIFACTS / "research" / "results"
+    assert research_storage.BASELINES == storage.ARTIFACTS / "research" / "baselines"
+    assert benchmark.directory() == storage.ARTIFACTS / "rag" / "results"
+    assert benchmark.baseline("hybrid").parent == storage.ARTIFACTS / "rag" / "baselines"
+
+
+def test_list_marks_only_current_strategy_baselines(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(benchmark, "DIRECTORY", tmp_path)
+    for run_id in ("first", "second"):
+        storage.save(
+            benchmark.directory() / run_id / "result.json",
+            dict(id=run_id, cases=["R01"], summary={"hybrid": {}, "vector": {}}),
+        )
+    storage.save(benchmark.baseline("hybrid"), dict(id="second", dataset=benchmark.HASH))
+    storage.save(benchmark.baseline("vector"), dict(id="first", dataset="outdated"))
+    monkeypatch.setattr("sys.argv", ["evals.retrieval", "--list"])
+    benchmark.main()
+    assert capsys.readouterr().out.splitlines() == [
+        "first 1 hybrid,vector",
+        "second 1 hybrid,vector · 当前基线 hybrid",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -273,8 +298,7 @@ def models(monkeypatch):
 
 @integration
 async def test_four_strategies_with_mocks(models, tmp_path, monkeypatch):
-    monkeypatch.setattr(storage, "RESULTS", tmp_path / "results")
-    monkeypatch.setattr(storage, "BASELINES", tmp_path / "baselines")
+    monkeypatch.setattr(benchmark, "DIRECTORY", tmp_path)
     data = await benchmark.run(benchmark.STRATEGIES, ["R01", "R02"])
     for metrics in data["summary"].values():
         assert not metrics["errors"] and not metrics["degraded"]
@@ -397,8 +421,7 @@ async def test_session_documents_and_research(models, monkeypatch):
 
 @integration
 async def test_baseline_deltas_with_fake_search(tmp_path, monkeypatch, models):
-    monkeypatch.setattr(storage, "RESULTS", tmp_path / "results")
-    monkeypatch.setattr(storage, "BASELINES", tmp_path / "baselines")
+    monkeypatch.setattr(benchmark, "DIRECTORY", tmp_path)
     # 只测试全量基线与报告逻辑，不调检索或模型。
     monkeypatch.setattr(benchmark, "build", AsyncMock(return_value=({}, 0)))
 

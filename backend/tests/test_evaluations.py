@@ -14,9 +14,9 @@ from sqlalchemy import text
 
 from backend.app.agents.schemas import Competitor, Fact, SearchRequest, evidence_ids
 from backend.app.workers import research
-from evals import metrics, runner, storage
-from evals.execution import NoFixture, Trace
-from evals.report import render
+from evals.research import metrics, runner, storage
+from evals.research.execution import NoFixture, Trace
+from evals.research.report import render
 
 
 @pytest.fixture

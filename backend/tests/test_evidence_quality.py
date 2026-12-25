@@ -14,7 +14,7 @@ from backend.app.orchestration.graph import build_research_graph
 from backend.app.orchestration.review import before_revision, enforce
 from backend.app.orchestration.search_quality import match_score, missing_topics
 from backend.app.orchestration.web_search import clean, rank, select_unique
-from evals import metrics
+from evals.research import metrics
 
 
 def source(i, name, snippet):

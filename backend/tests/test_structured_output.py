@@ -14,8 +14,8 @@ from backend.app.agents.schemas import Critique
 from backend.app.agents.structured import invoke_structured
 from backend.app.application.task_errors import ModelConfigurationError
 from backend.app.config import Settings
-from evals.execution import Trace
-from evals.metrics import usage
+from evals.research.execution import Trace
+from evals.research.metrics import usage
 
 
 def test_output_method_settings(monkeypatch):

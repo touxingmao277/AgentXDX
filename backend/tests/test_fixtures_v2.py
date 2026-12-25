@@ -5,8 +5,8 @@ import pytest
 
 from backend.app.agents.schemas import Candidate, Discovery, SearchRequest
 from backend.app.workers import research
-from evals import fixtures_v2, metrics, runner, storage
-from evals.execution import Trace
+from evals.research import fixtures_v2, metrics, runner, storage
+from evals.research.execution import Trace
 
 
 @pytest.fixture

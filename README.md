@@ -239,9 +239,9 @@ uv run python -m evals.retrieval --list
 uv run python -m evals.retrieval --baseline RUN_ID
 ```
 
-完成检索后，在 `evals/results/retrieval/<运行编号>/` 生成 `report.md` 和 `result.json`。只有完整、无失败且无降级的 50 题运行可设为基线。检索评测没有续跑选项，中断后需重新运行。以策略为单位保存基线，后续同策略全量运行自动展示“本次值减基线值”。部分题目不和全量结果比较。出现逐题错误或检索降级时，命令会在写完报告后以非零状态退出。若出现“重排不可用”，请核对完整请求路径、密钥、模型权限和响应字段。降级结果无法代表重排效果。配置检查失败或建库失败时不会生成完整报告。
+完成检索后，在 `evals/artifacts/rag/results/<运行编号>/` 生成 `report.md` 和 `result.json`。只有完整、无失败且无降级的 50 题运行可设为基线。检索评测没有续跑选项，中断后需重新运行。以策略为单位保存基线，后续同策略全量运行自动展示“本次值减基线值”。部分题目不和全量结果比较。出现逐题错误或检索降级时，命令会在写完报告后以非零状态退出。若出现“重排不可用”，请核对完整请求路径、密钥、模型权限和响应字段。降级结果无法代表重排效果。配置检查失败或建库失败时不会生成完整报告。
 
-如果用 `--strategy all` 跑完 50 题，执行一次 `--baseline RUN_ID` 会分别保存这轮包含的四种策略。只跑一种策略时，仅更新对应策略的基线。基线文件位于 `evals/baselines/retrieval_v1_策略名.json`。
+运行 `uv run python -m evals.retrieval --list` 时，每条记录会列出它当前作为基线的策略。如果用 `--strategy all` 跑完 50 题，执行一次 `--baseline RUN_ID` 会分别保存这轮包含的四种策略。只跑一种策略时，仅更新对应策略的基线。基线文件位于 `evals/artifacts/rag/baselines/retrieval_v1_策略名.json`。
 
 [检索评测集 V1](evals/datasets/retrieval_v1) 使用原创虚构业务资料。5 份 PDF、5 份 DOCX 和 10 份 MD 对应精确匹配、语义匹配、跨段落、多文档及无答案问题各 10 道。启动前校验文件摘要，仅 `corpus/` 参与建库，仅 `questions.json` 的问题文本用于检索。`gold.json` 中的参考答案和 63 处证据用于事后评分。片段边界改变后仍按文档、页码、章节和去除空白后的原文匹配。
 
@@ -283,7 +283,7 @@ uv run python -m evals.retrieval --baseline RUN_ID
 
 ### 已有资料直接回放
 
-**先区分资料版本号和运行编号。** `--fixtures` 使用 `evals/fixtures/` 下面的资料目录名，例如 `v6`。`--resume`、`--baseline` 和 `--compare` 使用 `evals/results/` 下面的运行编号。下文的 `v6` 仅为示例，请换成自己的资料版本。
+**先区分资料版本号和运行编号。** `--fixtures` 使用 `evals/artifacts/research/fixtures/` 下面的资料目录名，例如 `v6`。`--resume`、`--baseline` 和 `--compare` 使用 `evals/artifacts/research/results/` 下面的运行编号。下文的 `v6` 仅为示例，请换成自己的资料版本。
 
 ```powershell
 # 只检查本地资料，不调用模型
@@ -300,7 +300,7 @@ uv run alembic upgrade head
 uv run python -m evals.runner --mode replay --fixtures $fixture
 ```
 
-比较不同模型或 Prompt 时请显式指定同一份资料。省略 `--fixtures` 时程序会读取 `evals/fixtures/default_v2.json`，它指向的版本可能早于最近一次采集。
+比较不同模型或 Prompt 时请显式指定同一份资料。省略 `--fixtures` 时程序会读取 `evals/artifacts/research/fixtures/default_v2.json`，它指向的版本可能早于最近一次采集。
 
 ### 快速运行全部 30 题并手动设置 Replay 基线
 
@@ -316,7 +316,7 @@ uv run python -m evals.runner --prepare-and-replay
 结束时终端会给出 `report.md` 路径及带实际运行编号的基线命令。下例中的 `REPLAY_ID` 换成输出的运行编号。先看成功数、最终审核、引用核查、补搜缺口和费用，再决定是否设为基线。
 
 ```powershell
-code .\evals\results\REPLAY_ID\report.md
+code .\evals\artifacts\research\results\REPLAY_ID\report.md
 uv run python -m evals.runner --baseline REPLAY_ID
 uv run python -m evals.runner --list
 ```
@@ -332,7 +332,7 @@ uv run python -m evals.runner --list
 ```powershell
 uv run python -m evals.runner --list
 $runId = 'REPLAY_ID'  # 换成运行编号
-$dir = Join-Path '.\evals\results' $runId
+$dir = Join-Path '.\evals\artifacts\research\results' $runId
 Get-Content -Encoding UTF8 (Join-Path $dir 'report.md')
 $run = Get-Content -Raw -Encoding UTF8 (Join-Path $dir 'result.json') | ConvertFrom-Json
 $run.summary | Select-Object n, successes, fixture_errors, review_pass, coverage, ownership, support, revision, repair_success, seconds, avg_tokens, avg_cost
@@ -360,7 +360,7 @@ uv run python -m evals.runner --check-fixtures v1
 
 `v1` 表示第一次采集生成的目录名，资料**格式**为 V2。下文版本号都要替换成终端实际输出的版本。可以用 `--cases case_001 case_003` 代替 `--limit 3`。采集会真实消耗额度，每题一次广泛搜索、最多三次定向搜索和三次预采补搜。每题调用一次聊天模型识别候选竞品并预测证据缺口，输出模式降级可能增加请求。完整 30 题单次采集最多发起 210 次搜索，试采和重采的费用另计。
 
-打开 `evals/fixtures/v1/manifest.json` 查看时间、题集、搜索策略、模型、逐题哈希、搜索次数和模型用量。文件中的 `usage.cost` 为估算的聊天费用，未计入搜索费用。每份 `case_001.json` 包含以下资料池。
+打开 `evals/artifacts/research/fixtures/v1/manifest.json` 查看时间、题集、搜索策略、模型、逐题哈希、搜索次数和模型用量。文件中的 `usage.cost` 为估算的聊天费用，未计入搜索费用。每份 `case_001.json` 包含以下资料池。
 
 | 资料池 | 用途 | 目标数量 |
 | --- | --- | --- |
@@ -409,7 +409,7 @@ uv run python -m evals.runner --mode live --limit 3
 
 ```powershell
 uv run python -m evals.runner --list
-Get-Content -Encoding UTF8 evals/results/TRIAL_ID/report.md
+Get-Content -Encoding UTF8 evals/artifacts/research/results/TRIAL_ID/report.md
 uv run python -m evals.runner --mode replay --fixtures v1 --cases case_001 case_003
 ```
 
@@ -418,7 +418,7 @@ uv run python -m evals.runner --mode replay --fixtures v1 --cases case_001 case_
 下面的 `LIVE_ID` 和 `REPLAY_ID` 分别使用 30 题全量联网评测和全量回放评测的运行编号。3 题试跑不能设置为基线。
 
 1. 运行 `uv run python -m evals.runner --mode live` 评测全部 30 题。默认串行，可添加 `--concurrency 2`，范围为 1 到 4。建议对照实验保持相同并发数。
-2. 查看 `evals/results/运行编号/report.md` 和 `result.json`。前者列出指标、各 Agent 耗时和用量、失败题与退步项。后者保留逐题报告、来源摘录、调用记录、审核反馈、返工原因与配置版本。单题失败后继续，全部成功返回 0，存在失败返回 1。
+2. 查看 `evals/artifacts/research/results/运行编号/report.md` 和 `result.json`。前者列出指标、各 Agent 耗时和用量、失败题与退步项。后者保留逐题报告、来源摘录、调用记录、审核反馈、返工原因与配置版本。单题失败后继续，全部成功返回 0，存在失败返回 1。
 3. 确认结果后，运行 `uv run python -m evals.runner --baseline LIVE_ID` 手动指定基线。只接受已结束且覆盖全部 30 题、至少有一份有效报告的运行。部分题可与基线中的同一批题比较。
 4. 使用 `uv run python -m evals.runner --mode replay --fixtures v2` 单独评测 30 题固定资料，无需先跑 Live。首个完整且通过检查的 V2 版本写入 `default_v2.json`，以后省略 `--fixtures` 可复用它。Live 只保存运行记录，不生成或替换默认资料。完成后用 `--baseline REPLAY_ID` 单独设置回放基线。存在资料异常的运行不能设为基线。
 5. 此后每轮自动对照启动时的匹配基线。不同模式、题集、评分版本、回放资料分别管理。旧结果与基线记录均保留。选择新的基线不改变之前的报告。
@@ -443,7 +443,7 @@ uv run python -m evals.runner --mode replay --fixtures v1 --cases case_001 case_
 
 质疑按字段回到研究、分析或产品节点。修改现有竞品事实可以复用已有证据。需要补搜但没有新增证据时，系统复用现有资料删除或收窄无依据断言，再执行分析、产品和质疑；完成一轮返工后仍无法核实的表述转为限制说明，只有错引、无效编号、仍保留来源的硬错误或无依据数字继续阻断。报告保留完整来源，分析和审核按引用选取上下文。生成成功与审核通过分别统计。
 
-清单哈希或题集不符时整轮停止。单题未采集、文件损坏或资料池缺失时，该题记录 `invalid_fixture` 并跳过模型调用。旧版 `evals/fixtures/LIVE_ID.json` 仍可用 `--mode replay --fixtures LIVE_ID` 显式读取，若只有首次快照且触发补搜，记录 `missing_revision_fixture` 并单列资料异常，不会联网或修改旧文件。
+清单哈希或题集不符时整轮停止。单题未采集、文件损坏或资料池缺失时，该题记录 `invalid_fixture` 并跳过模型调用。旧版 `evals/artifacts/research/fixtures/LIVE_ID.json` 仍可用 `--mode replay --fixtures LIVE_ID` 显式读取，若只有首次快照且触发补搜，记录 `missing_revision_fixture` 并单列资料异常，不会联网或修改旧文件。
 
 | 指标 | 计算方式 |
 | --- | --- |
@@ -643,8 +643,24 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 | [backend/mcp_server](backend/mcp_server) | Tavily 搜索工具 |
 | [backend/migrations](backend/migrations) | Alembic 迁移 |
 | [backend/tests](backend/tests) | 单元测试和集成测试 |
-| [evals](evals) | 两套手动评测、冻结题集、费用配置和报告生成 |
+| [evals](evals) | 两套手动评测的命令行入口和模型价格表 |
+| [evals/research](evals/research) | 30 题 Live 与 Replay、固定资料、运行记录和研究报告 |
+| [evals/rag](evals/rag) | 50 题文档检索、四种策略评分和对比 |
+| [evals/common](evals/common) | 隔离数据库会话、价格校验和文件读写 |
+| [evals/datasets](evals/datasets) | 冻结的题集、原始文档和标准证据 |
 | [frontend](frontend) | 工作台页面和 Nginx 代理 |
+
+### 本地评测文件
+
+评测脚本将运行时生成的文件保存在 `evals/artifacts/`，该目录由程序按需创建，已从 Git 和 Docker 构建上下文中排除。备份或转移评测历史时，请保留完整目录。研究基线通过运行编号引用历史结果，Replay 还需要对应的固定资料。
+
+| 内容 | 研究评测 | RAG 检索评测 |
+| --- | --- | --- |
+| 搜索资料 | `research/fixtures/`，含版本目录和默认版本指针 | 直接使用冻结语料 |
+| 逐次报告 | `research/results/运行编号/` | `rag/results/运行编号/` |
+| 当前基线 | `research/baselines/`，历史记录在 `history/` | `rag/baselines/`，每种策略单独保存 |
+
+从旧目录升级时，如果尚未迁移，请先备份并停止正在运行的评测。把原 `evals/results/` 下的 `retrieval/` 子目录移到 `evals/artifacts/rag/results/`，把原 `evals/baselines/` 下的 `retrieval_v1_*.json` 移到 `evals/artifacts/rag/baselines/`。剩余的 `results/`、`baselines/` 和 `fixtures/` 按原名移入 `evals/artifacts/research/`。已有同名文件时先比对内容，避免覆盖。迁移完成后可用两条 `--list` 命令确认运行编号和基线。
 
 <details>
 <summary>展开查看文件说明</summary>
@@ -663,19 +679,32 @@ uv run python -m pytest -q backend/tests/test_evaluations.py backend/tests/test_
 ├── uv.lock                                    # 锁定 Python 依赖版本，保证安装结果可复现
 ├── evals/
 │   ├── __init__.py                            # 评测模块
-│   ├── datasets/research_v1.json              # 已冻结的 30 题和人工核查要点
-│   ├── datasets/retrieval_v1/                 # 冻结文档、提问和标准证据
-│   ├── retrieval.py                           # 检索评测入口、隔离建库和基线比较
-│   ├── retrieval_metrics.py                   # 证据定位、评分和报告
-│   ├── database.py                            # 研究与检索评测共用的隔离数据库会话
-│   ├── pricing.py                             # 读取并校验模型价格和计费档位
-│   ├── pricing.json                           # 模型计价配置
-│   ├── runner.py                              # 手动执行、恢复、指定基线和历史比较
-│   ├── fixtures_v2.py                         # 版本化采集、离线完整性检查和异常题重采
-│   ├── execution.py                           # 独立队列、回放、模型用量与执行事件
-│   ├── metrics.py                             # 逐题评分和批次统计
-│   ├── storage.py                             # 版本校验、原子存档与基线管理
-│   └── report.py                              # Markdown 报告和对比
+│   ├── runner.py                              # 研究评测入口 python -m evals.runner
+│   ├── retrieval.py                           # 检索评测入口 python -m evals.retrieval
+│   ├── pricing.json                           # 共用模型价格表
+│   ├── datasets/
+│   │   ├── research_v1.json                   # 已冻结的 30 题和人工核查要点
+│   │   └── retrieval_v1/                      # 冻结文档、提问和标准证据
+│   ├── common/
+│   │   ├── __init__.py
+│   │   ├── database.py                        # 研究与检索评测共用的隔离数据库会话
+│   │   ├── pricing.py                         # 读取并校验模型价格和计费档位
+│   │   └── storage.py                         # 路径、文件读取和原子写入
+│   ├── research/
+│   │   ├── __init__.py
+│   │   ├── runner.py                          # 手动执行、恢复、指定基线和历史比较
+│   │   ├── fixtures_v2.py                     # 版本化采集、离线完整性检查和异常题重采
+│   │   ├── execution.py                       # 独立队列、回放、模型用量与执行事件
+│   │   ├── metrics.py                         # 逐题评分和批次统计
+│   │   ├── storage.py                         # 版本校验、研究结果与基线管理
+│   │   └── report.py                          # Markdown 报告和对比
+│   ├── rag/
+│   │   ├── __init__.py
+│   │   ├── runner.py                          # 独立建库、检索评测与基线比较
+│   │   └── metrics.py                         # 证据定位、评分和报告
+│   └── artifacts/                             # 本地生成，不随仓库分发
+│       ├── research/                          # fixtures、results、baselines
+│       └── rag/                               # results、baselines
 ├── backend/
 │   ├── __init__.py                            # backend Python 包标记
 │   ├── app/

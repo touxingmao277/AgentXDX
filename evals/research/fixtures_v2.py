@@ -15,9 +15,9 @@ from backend.app.orchestration.web_search import (
     settings_snapshot,
 )
 from backend.app.workers import research
-from evals import storage
-from evals.execution import Trace
-from evals.metrics import usage
+from evals.research import storage
+from evals.research.execution import Trace
+from evals.research.metrics import usage
 
 POOLS = ("discovery", "research", "revision")
 REQUIRED = ("title", "url", "snippet", "retrieved_at", "query", "grade")

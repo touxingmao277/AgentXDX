@@ -29,6 +29,8 @@ Thumbs.db
 /任务划分与实施计划.md
 
 # 评测输出含模型报告、搜索资料和费用。仅提交已冻结题集与实现。
+/evals/artifacts/
+# 保留旧路径的忽略规则，避免旧版数据被提交。
 /evals/results/
 /evals/baselines/
 /evals/fixtures/

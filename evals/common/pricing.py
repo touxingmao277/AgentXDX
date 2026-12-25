@@ -2,7 +2,7 @@
 
 import math
 
-from evals import storage
+from evals.common import storage
 
 
 def price_for(model):

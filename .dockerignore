@@ -4,6 +4,7 @@
 __pycache__
 .pytest_cache
 .ruff_cache
+evals/artifacts
 evals/results
 evals/baselines
 evals/fixtures

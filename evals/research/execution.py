@@ -18,9 +18,9 @@ from backend.app.api.tasks import CreateTaskRequest, submit_task
 from backend.app.domain.models import Message, Report, Session, Source, Task, TaskEvent
 from backend.app.orchestration.web_search import LiveSearch, discovery_query, match_revision
 from backend.app.workers import research
-from evals.database import isolated_sessions
-from evals.metrics import AGENTS, grade
-from evals.report import format_diagnostic
+from evals.common.database import isolated_sessions
+from evals.research.metrics import AGENTS, grade
+from evals.research.report import format_diagnostic
 
 
 class NoFixture(Exception):

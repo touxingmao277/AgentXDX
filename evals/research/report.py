@@ -1,7 +1,7 @@
 """同一批题、同一资料版本才作数值比较。"""
 
-from evals.metrics import summarize
-from evals.storage import baseline_key
+from evals.research.metrics import summarize
+from evals.research.storage import baseline_key
 
 LABELS = {
     "success": "有效任务成功率",

@@ -1,14 +1,14 @@
-"""版本校验与原子存档。题集和结果目录相对本模块定位。"""
+"""研究题集校验、运行记录和基线管理。"""
 
 import hashlib
 import json
 import re
-from pathlib import Path
-from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parent
-RESULTS = ROOT / "results"
-BASELINES = ROOT / "baselines"
+from evals.common.storage import ARTIFACTS, ROOT, read, save
+
+DIRECTORY = ARTIFACTS / "research"
+RESULTS = DIRECTORY / "results"
+BASELINES = DIRECTORY / "baselines"
 DATA_HASH = "ade4c640b7c9afeec011b5aa8149785e5ff8a33d958b5f46f5c749c4ddf54c95"
 
 
@@ -16,20 +16,6 @@ def digest(value) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-def save(path, data):
-    path.parent.mkdir(exist_ok=True, parents=True)
-    # 基线文件名本身已是长哈希，临时文件名独立生成以免超出 Windows 路径限制。
-    tmp = path.with_name(f".{uuid4().hex}.tmp")
-    if not isinstance(data, str):
-        data = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    tmp.write_text(data, encoding="utf-8")
-    tmp.replace(path)
 
 
 def dataset():
